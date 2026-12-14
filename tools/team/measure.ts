@@ -222,6 +222,7 @@ function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
         child.stdin.destroy();
         child.stdout.destroy();
         child.stderr.destroy();
+        child.unref();
       }
     },
   };
@@ -281,17 +282,15 @@ async function collectRun(
       daemon = rows.find(({ pid }) => pid === detached[0])!;
       expected.push(daemon);
     }
-    if (matchingProcesses(expected, rows).length !== expected.length)
-      throw new Error(
-        "An expected launcher, client or daemon exited or was replaced",
-      );
     const relayTargets = processFamily(rows, peers);
-    for (const row of relayTargets) {
-      observed.set(row.pid, row);
-    }
     const targets = detached.length
       ? processFamily(rows, [...peers, ...detached])
       : relayTargets;
+    if (matchingProcesses(expected, targets).length !== expected.length)
+      throw new Error(
+        "The sample tree is missing an expected launcher, client or daemon identity",
+      );
+    for (const row of relayTargets) observed.set(row.pid, row);
     try {
       samples.push(
         await collect(

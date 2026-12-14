@@ -4,7 +4,7 @@ import {
   matchingProcesses,
   processFamily,
   processInventory,
-  terminateFixtureProcesses,
+  assertFixtureProcessesExited,
 } from "./collectors.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -72,21 +72,34 @@ it("rejects a replacement between inventory and sampling", async () => {
   await expect(collect([process.pid], [stale])).rejects.toThrow();
 });
 
-it("terminates the surviving fixture identity without signaling a replaced PID", async () => {
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-    stdio: "ignore",
+it("reports an exact surviving fixture identity and ignores a replaced PID", async () => {
+  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+    stdio: ["pipe", "ignore", "ignore"],
   });
   const closed = once(child, "close");
   try {
     const inventory = await processInventory();
     const owned = inventory.find(({ pid }) => pid === child.pid)!;
     const current = inventory.find(({ pid }) => pid === process.pid)!;
-    await terminateFixtureProcesses([
-      owned,
-      { ...current, start: String(BigInt(current.start) - 1n) },
-    ]);
-    await closed;
+    await expect(
+      assertFixtureProcessesExited([
+        owned,
+        { ...current, start: String(BigInt(current.start) - 1n) },
+      ]),
+    ).rejects.toThrow(
+      "Benchmark processes survived graceful shutdown: " + owned.pid,
+    );
+    expect(child.exitCode).toBeNull();
   } finally {
-    child.kill();
+    child.stdin!.end();
+    await closed;
   }
 }, 20_000);
+
+it("excludes a reparented process even when its identity is still in inventory", () => {
+  const rows = [
+    { pid: 1, parent: 0, start: "1" },
+    { pid: 2, parent: 0, start: "2" },
+  ].map((row) => ({ ...row, command: null, executable: null }));
+  expect(matchingProcesses(rows, processFamily(rows, [1]))).toEqual([rows[0]]);
+});

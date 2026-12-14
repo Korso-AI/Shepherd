@@ -34,31 +34,16 @@ export function matchingProcesses(
   return expected.filter(({ pid, start }) => starts.get(pid) === start);
 }
 
-/** Kill only surviving processes already observed in the fixture launch family. */
-export async function terminateFixtureProcesses(expected: ProcessIdentity[]) {
+/** Fail when a fixture process survives its bounded graceful shutdown. */
+export async function assertFixtureProcessesExited(
+  expected: ProcessIdentity[],
+) {
   if (!expected.length) return;
   const survivors = matchingProcesses(expected, await processInventory());
-  if (!survivors.length) return;
-  for (const { pid } of survivors) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch (error) {
-      if (!(
-        error instanceof Error &&
-        "code" in error &&
-        error.code === "ESRCH"
-      ))
-        throw error;
-    }
-  }
-  const deadline = performance.now() + 4000;
-  while (matchingProcesses(survivors, await processInventory()).length) {
-    if (performance.now() >= deadline) {
-      throw new Error(
-        "A benchmark launch descendant remained alive after termination",
-      );
-    }
-    await delay(100);
+  if (survivors.length) {
+    throw new Error(
+      `Benchmark processes survived graceful shutdown: ${survivors.map(({ pid }) => pid).join(", ")}`,
+    );
   }
 }
 
@@ -459,7 +444,7 @@ export async function closePeers(
   } finally {
     try {
       await Promise.all(peers.map((peer) => peer.close()));
-      await terminateFixtureProcesses([...observed.values()]);
+      await assertFixtureProcessesExited([...observed.values()]);
     } finally {
       if (nativePath) await waitForDaemonExit(nativePath);
     }
