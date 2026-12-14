@@ -133,6 +133,10 @@ async fn call(s: &mut Session, name: &str, args: Value) -> Result<String, String
     let path = format!("/{name}");
     let mut text = match coordinate(s, &path, body).await {
         Ok(text) => text,
+        Err(e @ Error::Status(401 | 403 | 404)) => {
+            s.rejected(e).await;
+            return Ok("Shepherd session rejected. Check access, sync and reassert intended claims before relying on them.".into());
+        }
         Err(Error::Status(429)) => {
             return Ok(
                 "Shepherd capacity exceeded - coordination degraded. Try again later.".into(),
@@ -140,12 +144,12 @@ async fn call(s: &mut Session, name: &str, args: Value) -> Result<String, String
         }
         Err(Error::Malformed) => {
             return Ok(
-                "Coordination hub returned an invalid response — proceeding uncoordinated.".into(),
+                "Coordination hub returned an invalid response — outcome uncertain. Call sync before retrying.".into(),
             );
         }
         Err(e) => {
             return Ok(format!(
-                "Coordination hub unreachable — proceeding uncoordinated. {}",
+                "Coordination hub unreachable — outcome uncertain. Call sync before retrying. {}",
                 e.detail(&path)
             ));
         }

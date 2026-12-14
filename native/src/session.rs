@@ -13,6 +13,8 @@ pub struct Session {
     pub ctx: Context,
     pub(crate) mail: crate::mailbox::Mailbox,
     pub(crate) next_beat: Option<Instant>,
+    pub(crate) retries: u32,
+    pub(crate) last_presence: Instant,
     pub(crate) degraded: bool,
     pub active: Option<JoinResponse>,
     pub failure: Option<Error>,
@@ -27,6 +29,8 @@ pub async fn open(ctx: Context) -> Session {
         ctx,
         mail: Default::default(),
         next_beat: None,
+        retries: 0,
+        last_presence: Instant::now(),
         degraded: false,
         active: None,
         failure: None,
@@ -74,6 +78,7 @@ impl Session {
             return Err("This repo isn't linked to a Shepherd workspace — run `link` to choose one, or `decline` to stay uncoordinated and not be asked again.".into());
         }
         if self.active.is_none()
+            && self.next_beat.is_none_or(|due| Instant::now() >= due)
             && !self.mismatch()
             && matches!(
                 self.failure,
@@ -113,14 +118,49 @@ impl Session {
                 self.mail.advertise(ctx, self.client.as_deref());
                 self.next_beat = Some(crate::scheduler::first(ctx));
                 self.degraded = false;
+                self.retries = 0;
+                self.last_presence = Instant::now();
                 self.active = Some(active);
                 self.failure = None
             }
             Err(error) => {
+                self.next_beat = None;
+                if error.transient() {
+                    self.retry(Instant::now(), error);
+                }
                 self.active = None;
                 self.failure = Some(error)
             }
         }
+    }
+    pub(crate) fn retry(&mut self, now: Instant, error: Error) {
+        let delay = hub::backoff(self.retries);
+        // Reserve four interactive tokens plus the join after a 429.
+        let delay = if matches!(error, Error::Status(429)) {
+            delay.max(Duration::from_secs(6) + hub::backoff(0))
+        } else {
+            delay
+        };
+        self.next_beat = Some(now + delay);
+        self.retries = self.retries.saturating_add(1);
+    }
+    pub(crate) fn interrupted(&mut self) {
+        self.guidance=Some("Shepherd presence interrupted. Call sync and reassert intended claims before relying on them.".into());
+    }
+    pub(crate) async fn rejected(&mut self, error: Error) {
+        self.active = None;
+        self.mail = Default::default();
+        self.next_beat = None;
+        self.failure = Some(error);
+        self.interrupted();
+        if error == Error::Status(404) {
+            // A missing session can also mean lost membership. Only a fresh
+            // authorized join with the same workspace and credential may resume.
+            self.join().await;
+        }
+    }
+    pub async fn close(&mut self) {
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.leave()).await;
     }
     pub async fn leave(&mut self) {
         self.mail = Default::default();
@@ -155,6 +195,9 @@ impl Session {
         let slugs = match self.slugs().await {
             Ok(slugs) => slugs,
             Err(e) => {
+                if matches!(e, Error::Status(401 | 403)) {
+                    self.rejected(e).await;
+                }
                 return Ok(format!(
                     "Couldn't reach the coordination hub to list your workspaces — link not changed. {}",
                     e.detail("/workspaces")

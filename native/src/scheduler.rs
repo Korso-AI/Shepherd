@@ -114,12 +114,17 @@ pub(crate) fn first(ctx: &Context) -> Instant {
     })
 }
 pub async fn tick(s: &mut Session, now: Instant) -> Result<(), Error> {
-    let Some(active) = &s.active else {
-        return Ok(());
-    };
     if s.next_beat.is_none_or(|due| now < due) {
         return Ok(());
     }
+    if s.active.is_none() {
+        s.join().await;
+        return s.failure.map_or(Ok(()), Err);
+    }
+    if now.saturating_duration_since(s.last_presence) >= Duration::from_secs(120) {
+        s.interrupted();
+    }
+    let active = s.active.as_ref().unwrap();
     s.next_beat = now.checked_add(Duration::from_secs(s.ctx.heartbeat_seconds));
     // A timed-out blocking task can still be running. Bound those tasks
     // separately from Git's subprocess limit and skip reports on saturation.
@@ -153,7 +158,19 @@ pub async fn tick(s: &mut Session, now: Instant) -> Result<(), Error> {
         let delay = with_bucket(&s.ctx, |b, _| b.retry(s.ctx.launch.nonce));
         s.next_beat = Some(now.max(Instant::now()) + delay);
     }
-    let mut response = result?;
+    let mut response = match result {
+        Err(e) => {
+            if matches!(e, Error::Status(401 | 403 | 404)) {
+                s.rejected(e).await;
+            } else if e.transient() && e != Error::Status(429) {
+                s.retry(now.max(Instant::now()), e);
+            }
+            return Err(e);
+        }
+        Ok(response) => response,
+    };
+    s.last_presence = now;
+    s.retries = 0;
     // Hooks cannot apply the MCP output filter. Remove reflected capabilities
     // before serializing anything to the user's inbox.
     for item in &mut response.announcements {

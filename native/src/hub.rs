@@ -23,6 +23,12 @@ pub enum Error {
     Malformed,
 }
 impl Error {
+    pub(crate) fn transient(self) -> bool {
+        matches!(
+            self,
+            Self::Timeout | Self::Unavailable | Self::Status(429 | 500..=599)
+        )
+    }
     pub fn detail(self, path: &str) -> String {
         match self {
             Self::Unavailable => format!("Hub unreachable ({path})"),
@@ -42,6 +48,36 @@ impl From<reqwest::Error> for Error {
     }
 }
 pub async fn request<T: DeserializeOwned>(
+    ctx: &Context,
+    path: &str,
+    body: Option<Value>,
+) -> Result<T, Error> {
+    // Only GET is a pure read. Even /sync consumes announcements.
+    if body.is_none() {
+        for attempt in 0..2 {
+            match once(ctx, path, None).await {
+                Err(e) if e.transient() => {
+                    // A throttled bucket pauses for one second and needs
+                    // another second to refill its first token.
+                    let pause = if e == Error::Status(429) {
+                        Duration::from_secs(2)
+                    } else {
+                        Duration::ZERO
+                    };
+                    tokio::time::sleep(pause + backoff(attempt)).await
+                }
+                result => return result,
+            }
+        }
+    }
+    once(ctx, path, body).await
+}
+pub(crate) fn backoff(attempt: u32) -> Duration {
+    let ceiling = (1000u64 << attempt.min(5)).min(30000);
+    let jitter = getrandom::u64().unwrap_or_default() % (ceiling / 2);
+    Duration::from_millis(ceiling / 2 + jitter)
+}
+async fn once<T: DeserializeOwned>(
     ctx: &Context,
     path: &str,
     body: Option<Value>,

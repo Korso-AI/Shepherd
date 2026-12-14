@@ -30,7 +30,8 @@ pub fn run(mut reader: Channel, runtime: Handle) -> io::Result<()> {
     let (tx, rx) = mpsc::channel(32);
     let pending = Pending::default();
     let bytes = Arc::new(Semaphore::new(MAX_QUEUE));
-    runtime.spawn(serve(launch, writer, rx, pending.clone()));
+    let (_live, closed) = oneshot::channel();
+    runtime.spawn(serve(launch, writer, rx, pending.clone(), closed));
     loop {
         let data = reader.receive()?;
         let Ok(message) = serde_json::from_slice::<Value>(&data) else {
@@ -89,58 +90,63 @@ async fn serve(
     mut writer: Channel,
     mut rx: mpsc::Receiver<Frame>,
     pending: Pending,
+    closed: oneshot::Receiver<()>,
 ) {
     let Ok(resolved) = tokio::task::spawn_blocking(move || context::resolve(launch)).await else {
         return;
     };
-    let mut session = match resolved {
-        Ok(ctx) => Some(session::open(ctx).await),
-        Err(_) => None,
-    };
-    let mut tick = tokio::time::interval(Duration::from_secs(30));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tick.tick().await;
-    loop {
-        let visible = session.as_ref().is_some_and(|s| s.visible());
-        let delay = session
-            .as_ref()
-            .and_then(|s| s.next_beat)
-            .map(|due| due.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or(Duration::from_secs(3600));
-        let reply = tokio::select! {
-            _ = tokio::time::sleep(delay) => {
-                if let Some(s) = &mut session {
-                    let _ = crate::scheduler::tick(s, std::time::Instant::now()).await;
-                }
-                None
-            },
-
-            _ = tick.tick() => match &mut session {
-                Some(s) => s.poll().await,
-                None => None,
-            },
-            next = rx.recv() => {
-                let Some(frame) = next else { break };
-                if rx.is_closed() { break }
-                respond(&mut session,frame,&pending).await
-            }
+    let mut session = None;
+    let run = async {
+        session = match resolved {
+            Ok(ctx) => Some(session::open(ctx).await),
+            Err(_) => None,
         };
-        if session.as_ref().is_some_and(|s| s.visible()) != visible {
-            let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
-            let Some(next) = send(writer, notice).await else {
-                break;
+        let mut tick = tokio::time::interval(Duration::from_secs(30));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        tick.tick().await;
+        loop {
+            let visible = session.as_ref().is_some_and(|s| s.visible());
+            let delay = session
+                .as_ref()
+                .and_then(|s| s.next_beat)
+                .map(|due| due.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or(Duration::from_secs(3600));
+            let reply = tokio::select! {
+                _ = tokio::time::sleep(delay) => {
+                    if let Some(s) = &mut session {
+                        let _ = crate::scheduler::tick(s, std::time::Instant::now()).await;
+                    }
+                    None
+                },
+
+                _ = tick.tick() => match &mut session {
+                    Some(s) => s.poll().await,
+                    None => None,
+                },
+                next = rx.recv() => {
+                    let Some(frame) = next else { break };
+                    if rx.is_closed() { break }
+                    respond(&mut session,frame,&pending).await
+                }
             };
-            writer = next
+            if session.as_ref().is_some_and(|s| s.visible()) != visible {
+                let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
+                let Some(next) = send(writer, notice).await else {
+                    break;
+                };
+                writer = next
+            }
+            if let Some(reply) = reply {
+                let Some(next) = send(writer, reply).await else {
+                    break;
+                };
+                writer = next
+            }
         }
-        if let Some(reply) = reply {
-            let Some(next) = send(writer, reply).await else {
-                break;
-            };
-            writer = next
-        }
-    }
+    };
+    tokio::select! {biased; _=closed=>{},_=run=>{}}
     if let Some(s) = &mut session {
-        s.leave().await
+        s.close().await
     }
 }
 async fn process(session: &mut Option<session::Session>, msg: Value) -> Value {
