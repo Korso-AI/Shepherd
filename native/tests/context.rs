@@ -23,6 +23,14 @@ fn launch(dir: &Path, home: &Path) -> Launch {
 fn run(dir: &Path, args: &[&str]) {
     assert!(
         Command::new("git")
+            .env_clear()
+            .envs(
+                ["PATH", "SystemRoot", "TEMP", "TMP"]
+                    .into_iter()
+                    .filter_map(|key| std::env::var_os(key).map(|value| (key, value)))
+            )
+            .env("HOME", dir)
+            .env("USERPROFILE", dir)
             .current_dir(dir)
             .args(args)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -194,7 +202,7 @@ fn explicit_choices_and_unlink() {
 #[cfg(unix)]
 #[test]
 fn stalled_git_omits_report() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut l = launch(root, root);
@@ -206,29 +214,67 @@ fn stalled_git_omits_report() {
     ] {
         l.env.insert(k.into(), v.into());
     }
-    let cmd = root.join("git");
-    fs::write(
-        &cmd,
-        r#"#!/bin/sh
+    // Create the executable in a single-threaded child. An unrelated fork during
+    // fs::write can inherit the writable fd until exec and cause ETXTBSY here.
+    let script = r#"#!/bin/sh
 (
     trap "" PIPE
-    /bin/sleep 3
+    : > ready
+    i=0
+    while [ ! -f probe ]; do
+        i=$((i+1))
+        if [ "$i" -gt 200 ]; then exit 1; fi
+        /bin/sleep 0.05
+    done
     if echo probe 2>/dev/null; then echo open > pending; else echo closed > pending; fi
     /bin/mv pending result
 ) &
 wait
 "#
-        .replace("\r\n", "\n"),
-    )
-    .unwrap();
-    fs::set_permissions(cmd, fs::Permissions::from_mode(0o700)).unwrap();
+    .replace("\r\n", "\n");
+    let created = Command::new("/bin/sh")
+        .env_clear()
+        .current_dir(root)
+        .args([
+            "-c",
+            r#"printf '%s' "$1" > git && /bin/chmod 700 git"#,
+            "fixture",
+            &script,
+        ])
+        .status()
+        .expect("spawn fixture writer");
+    assert!(
+        created.success(),
+        "could not install fixture Git: {created}"
+    );
     let ctx = resolve(l).unwrap();
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     assert!(git::report(&ctx).is_none());
-    assert!(start.elapsed().as_secs() < 8);
+    let elapsed = start.elapsed();
+    assert!(
+        root.join("ready").is_file(),
+        "fixture descendant did not start before report returned in {elapsed:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(8),
+        "expected Git timeout, got {elapsed:?}"
+    );
+    // Probe only after report returned. A leaked reader would accept the write.
+    fs::write(root.join("probe"), "").expect("release descendant");
     let result = root.join("result");
-    while !result.exists() && start.elapsed().as_secs() < 8 {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !result.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "fixture descendant started but failed to publish its pipe probe"
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(fs::read_to_string(result).unwrap().trim(), "closed");
+    assert_eq!(
+        fs::read_to_string(result)
+            .expect("read descendant probe")
+            .trim(),
+        "closed",
+        "Git reader still held the pipe after timeout"
+    );
 }
