@@ -26,7 +26,7 @@ import {
 import {
   daemonPids,
   collect,
-  intelMac,
+  macOS,
   memoryMetric,
   processInventory,
   closePeers,
@@ -222,7 +222,7 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
   );
   const offsetsMs: number[] = [];
   const transientCounts: number[] = [];
-  // Region walks can take many seconds on virtualized Intel Macs. Keep their
+  // Region walks can take many seconds on virtualized Macs. Keep their
   // own evidence alongside the one-second kernel footprint measurements.
   const sweeps: Promise<number[]>[] = [];
   try {
@@ -265,7 +265,7 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
         continue;
       }
       offsetsMs.push(elapsedMs);
-      if (intelMac && (index - 1) % 60 === 0) {
+      if (macOS && (index - 1) % 60 === 0) {
         const rows = sample.identities;
         const sweep = collect(
           rows.map((row) => row.pid),
@@ -281,7 +281,7 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
     }
     return {
       ...summarize(samples),
-      ...(intelMac ? { privateSamples: await Promise.all(sweeps) } : {}),
+      ...(macOS ? { privateSamples: await Promise.all(sweeps) } : {}),
       cpuMs,
       offsetsMs,
       transientCounts,

@@ -49,13 +49,11 @@ export async function assertFixtureProcessesExited(
   }
 }
 
-export const intelMac = process.platform === "darwin" && process.arch === "x64";
+export const macOS = process.platform === "darwin";
 const metrics = {
   win32: "Windows WorkingSetPrivate",
   linux: "Linux smaps_rollup Private_Clean + Private_Dirty + Private_Hugetlb",
-  darwin: intelMac
-    ? "macOS ri_phys_footprint"
-    : "macOS proc_regioninfo private resident pages",
+  darwin: "macOS ri_phys_footprint",
 } as const;
 
 /** The platform's per-second memory metric. */
