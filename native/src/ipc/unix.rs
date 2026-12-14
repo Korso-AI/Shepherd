@@ -86,8 +86,62 @@ fn checked(stream: Stream) -> io::Result<Stream> {
     stream.set_write_timeout(Some(TIMEOUT))?;
     Ok(stream)
 }
+// A blocking connect can hang indefinitely before stream timeouts take effect.
+// The caller retries WouldBlock within its startup budget. A stale-owner probe
+// treats all outcomes except an explicit refusal as a possibly live listener.
+fn dial(path: &std::path::Path) -> io::Result<Stream> {
+    use std::os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::ffi::OsStrExt,
+    };
+    let bytes = path.as_os_str().as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.len() >= addr.sun_path.len() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    addr.sun_family = libc::AF_UNIX as _;
+    #[cfg(target_os = "macos")]
+    {
+        addr.sun_len = size_of_val(&addr) as _;
+    }
+    for (dest, src) in addr.sun_path.iter_mut().zip(bytes) {
+        *dest = *src as _;
+    }
+    #[cfg(target_os = "linux")]
+    let flags = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = libc::SOCK_STREAM;
+    // SAFETY: immediately transfer the new descriptor to Stream. The address
+    // is fully initialized, NUL-terminated, and live throughout connect.
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, flags, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let stream = Stream::from_raw_fd(fd);
+        #[cfg(not(target_os = "linux"))]
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        stream.set_nonblocking(true)?;
+        if libc::connect(
+            stream.as_raw_fd(),
+            (&raw const addr).cast(),
+            size_of_val(&addr) as _,
+        ) != 0
+        {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EINPROGRESS) {
+                return Err(ErrorKind::WouldBlock.into());
+            }
+            return Err(e);
+        }
+        stream.set_nonblocking(false)?;
+        Ok(stream)
+    }
+}
 pub fn open(g: u16) -> io::Result<Stream> {
-    checked(Stream::connect(path(g)?)?)
+    checked(dial(&path(g)?)?)
 }
 pub struct Listener {
     inner: UnixListener,
@@ -102,7 +156,7 @@ impl Listener {
             if !info.file_type().is_socket() || info.uid() != uid() {
                 return Err(ErrorKind::PermissionDenied.into());
             }
-            match Stream::connect(&socket) {
+            match dial(&socket) {
                 Err(e) if e.kind() == ErrorKind::ConnectionRefused => fs::remove_file(&socket)?,
                 _ => return Err(ErrorKind::AddrInUse.into()),
             }
@@ -127,4 +181,31 @@ pub fn detach(command: &mut Command) {
             }
         });
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn saturated_listener_bounds_open_and_owner_probe() {
+    use std::{os::fd::AsRawFd, sync::mpsc};
+    let g = 62000 + (std::process::id() % 1000) as u16;
+    let socket = path(g).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+    // Linux permits backlog + 1 connections before returning EAGAIN.
+    let _clients = [
+        Stream::connect(&socket).unwrap(),
+        Stream::connect(&socket).unwrap(),
+    ];
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let open_error = open(g).err().map(|e| e.kind());
+        let bind_error = Listener::bind(g).err().map(|e| e.kind());
+        let _ = tx.send((open_error, bind_error));
+    });
+    let result = rx.recv_timeout(Duration::from_secs(1));
+    fs::remove_file(socket).unwrap();
+    assert_eq!(
+        result.unwrap(),
+        (Some(ErrorKind::WouldBlock), Some(ErrorKind::AddrInUse))
+    );
 }

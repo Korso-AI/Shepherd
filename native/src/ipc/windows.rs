@@ -228,7 +228,11 @@ fn pipe(g: u16, first: bool) -> io::Result<OwnedHandle> {
             name(g)?.as_ptr(),
             flags,
             PIPE_REJECT_REMOTE_CLIENTS,
-            PIPE_UNLIMITED_INSTANCES,
+            if cfg!(test) {
+                2
+            } else {
+                PIPE_UNLIMITED_INSTANCES
+            },
             65536,
             65536,
             0,
@@ -251,7 +255,19 @@ impl Listener {
         let result = operation(&self.pending, INFINITE, |h, op| unsafe {
             ConnectNamedPipe(h, op)
         });
-        let connected = std::mem::replace(&mut self.pending, pipe(self.g, false)?);
+        let next = match pipe(self.g, false) {
+            Ok(next) => next,
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                // No slot for another instance. Recycle only the newcomer and
+                // keep all established sessions and the listener alive.
+                unsafe {
+                    DisconnectNamedPipe(self.pending.as_raw_handle());
+                }
+                return Err(ErrorKind::BrokenPipe.into());
+            }
+            Err(e) => return Err(e),
+        };
+        let connected = std::mem::replace(&mut self.pending, next);
         if let Err(e) = result
             && e.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32)
         {
@@ -265,4 +281,38 @@ impl Listener {
 }
 pub fn detach(command: &mut Command) {
     command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+}
+
+#[cfg(test)]
+#[test]
+fn saturated_listener_preserves_first_client() {
+    let g = 63000 + (std::process::id() % 1000) as u16;
+    let mut listener = Listener::bind(g).unwrap();
+    let mut client = open(g).unwrap();
+    let mut server = listener.accept().unwrap();
+    let extra = open(g).unwrap();
+    assert_eq!(
+        listener.accept().err().unwrap().kind(),
+        ErrorKind::BrokenPipe
+    );
+    drop(extra);
+    server.write_all(b"x").unwrap();
+    let mut byte = [0];
+    client.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [b'x']);
+    drop(server);
+    drop(client);
+    // A recycled pipe becomes available once ConnectNamedPipe runs again.
+    let accept = std::thread::spawn(move || listener.accept());
+    let start = std::time::Instant::now();
+    let _new_client = loop {
+        match open(g) {
+            Ok(client) => break client,
+            Err(e) if e.kind() == ErrorKind::WouldBlock && start.elapsed() < TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let _new_server = accept.join().unwrap().unwrap();
 }
