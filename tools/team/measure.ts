@@ -326,9 +326,14 @@ async function measureSize(run: Run, count: number) {
   const peers: ReturnType<typeof launch>[] = [];
   const observed = new Map<number, ProcessRow>();
   try {
+    let startupPauseMs = 0;
     const launchStart = performance.now();
     for (let start = 0; start < count; start += waveSize) {
-      if (count === 64 && start === 32) await delay(50_000);
+      if (count === 64 && start === 32) {
+        const pauseStart = performance.now();
+        await delay(50_000);
+        startupPauseMs = performance.now() - pauseStart;
+      }
       const wave = Array.from(
         { length: Math.min(waveSize, count - start) },
         (_, offset) =>
@@ -344,7 +349,7 @@ async function measureSize(run: Run, count: number) {
       () => run.hub.connected(count, 0),
       "Clients did not all connect to the fixture hub",
     );
-    const startupMs = performance.now() - launchStart;
+    const startupMs = performance.now() - launchStart - startupPauseMs;
     const active = await bursts(run, peers);
     await delay(quickWarmupMs);
     const pids = peers.map(({ pid }) => {
@@ -368,6 +373,7 @@ async function measureSize(run: Run, count: number) {
     return {
       agents: count,
       startupMs,
+      startupPauseMs,
       ...active,
       ...idle,
       churnMs: await churn(run),

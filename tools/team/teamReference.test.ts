@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { frameRedactor } from "./peer.js";
-import { runTeam } from "./teamHarness.js";
+import { closeTeamPeers, runTeam } from "./teamHarness.js";
 
 it("two clones", async () => {
   // These values would send non-isolated Git commands away from the fixture.
@@ -52,4 +52,17 @@ it("scrubs peer wire frames and reports capability leaks", () => {
     },
   );
   expect(redactor.issues()).toEqual(["peer credential", "unexpected UUID"]);
+});
+
+it("keeps the scenario failure and both cleanup failures", async () => {
+  const primary = new Error("scenario");
+  const failures = [new Error("first"), new Error("second")];
+  await expect(
+    closeTeamPeers(
+      failures.map((error) => Promise.reject(error)),
+      [primary],
+    ),
+  ).rejects.toMatchObject({
+    errors: [primary, ...failures],
+  });
 });

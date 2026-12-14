@@ -397,6 +397,23 @@ function collectTranscripts(
   };
 }
 
+/** Wait for every peer and preserve the scenario error if cleanup also fails. */
+export async function closeTeamPeers(
+  exits: Promise<void>[],
+  primary: unknown[],
+) {
+  const results = await Promise.allSettled(exits);
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason as unknown] : [],
+  );
+  if (failures.length) {
+    throw new AggregateError(
+      [...primary, ...failures],
+      "Team peer cleanup failed",
+    );
+  }
+}
+
 async function drive(
   pair: [Client, Client],
   scenario: Scenario,
@@ -420,6 +437,7 @@ async function drive(
   }));
   const first = startPeer(configs[0]!);
   let second: Peer | undefined;
+  const primary: unknown[] = [];
   try {
     second = scenario === "overload" ? undefined : startPeer(configs[1]!);
     if (scenario === "load")
@@ -458,11 +476,17 @@ async function drive(
         monitor,
       ),
     };
+  } catch (error) {
+    primary.push(error);
+    throw error;
   } finally {
     // A detached daemon may pool HTTP sockets beyond relay EOF. OpenSSH
     // waits for forwarded connections even after its command has exited.
     disconnectHub();
-    await Promise.all([first.close(), second?.close()]);
+    await closeTeamPeers(
+      [first.close(), ...(second ? [second.close()] : [])],
+      primary,
+    );
   }
 }
 /** Run two independent MCP processes against one disposable restricted hub. */

@@ -270,3 +270,21 @@ fn program_defaults_and_overrides() {
         }
     }
 }
+
+#[test]
+fn install_and_restore_respect_held_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let backup = apply(home, &[Cursor]).unwrap();
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(home.join(".shepherd/install.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(apply(home, &[Claude]).is_err());
+    assert!(restore(&backup).is_err());
+    assert!(!home.join(".claude.json").exists());
+    assert!(home.join(".cursor/mcp.json").is_file());
+    drop(lock);
+    restore(&backup).unwrap();
+}
