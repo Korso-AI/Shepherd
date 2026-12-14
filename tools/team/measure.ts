@@ -36,7 +36,8 @@ import { fixtureEnvironment, readFrame, toolResult } from "./peer.js";
 const run = promisify(execFile);
 const sizes = [1, 8, 32, 64];
 const heartbeatMs = 60_000;
-const quickWarmupMs = 3000;
+// On Windows even a smoke run must outlast the 10s and 15s ancestry probes.
+const quickWarmupMs = process.platform === "win32" ? 28000 : 3000;
 const intervalMs = 1000;
 const windowMs = 300_000;
 const waveSize = 4;
@@ -386,8 +387,8 @@ async function measureSize(run: Run, count: number) {
       if (!pid) throw new Error("Benchmark launcher has no PID");
       return pid;
     });
-    const families = await captureFamilies(pids, run.nativePath ? 1 : 2);
-    for (const row of families.flat()) observed.set(row.pid, row);
+    // Pin after warmup, between heartbeats, so startup helpers do not
+    // become required members of the idle family.
     if (!run.quick) {
       await delay(2 * heartbeatMs);
       await until(
@@ -396,6 +397,10 @@ async function measureSize(run: Run, count: number) {
         heartbeatMs,
       );
     }
+    if (peers.some((peer) => peer.activePid === undefined))
+      throw new Error("Launcher exited during warmup");
+    const families = await captureFamilies(pids, run.nativePath ? 1 : 2);
+    for (const row of families.flat()) observed.set(row.pid, row);
     const idle = await collectRun(run, pids, families);
     await Promise.all(peers.splice(0).map((peer) => peer.close()));
     // Let the same token replenish after a capacity run and its leave burst.
