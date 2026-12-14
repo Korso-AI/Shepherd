@@ -66,6 +66,10 @@ const report = z.object({
         churnMs: z.array(duration).length(3),
         offsetsMs: z.array(duration).length(300),
         samples: z.array(z.array(z.number().int().nonnegative())).length(300),
+        privateSamples: z
+          .array(z.array(z.number().int().nonnegative()))
+          .length(5)
+          .optional(),
         transientCounts: z.array(z.number().int().nonnegative()).length(300),
       }),
     )
@@ -95,6 +99,16 @@ export function checkEvidence(
       const totals = summarize(item.samples);
       const minimum = run.kind === "native" ? item.agents + 1 : item.agents * 2;
       if (
+        target.startsWith("darwin-") &&
+        (run.metric !== "macOS ri_phys_footprint" ||
+          !item.privateSamples ||
+          item.privateSamples.some(
+            (row) => row.length !== item.samples[0]!.length,
+          ))
+      ) {
+        throw new Error("Incomplete Mac private memory sweeps");
+      }
+      if (
         totals.medianMiB !== item.medianMiB ||
         totals.peakMiB !== item.peakMiB ||
         item.samples.some(
@@ -112,6 +126,12 @@ export function checkEvidence(
     }
   }
   const median = candidate.cases[2]!.medianMiB;
+  if (
+    target.startsWith("darwin-") &&
+    summarize(candidate.cases[2]!.privateSamples!).medianMiB >
+      summarize(baseline.cases[2]!.privateSamples!).medianMiB / 2
+  )
+    throw new Error("Mac private resident target missed at 32");
   if (
     median > baseline.cases[2]!.medianMiB / 2 ||
     (candidate.os === "win32" && median >= 100)

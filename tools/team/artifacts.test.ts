@@ -121,6 +121,31 @@ it("holds a default switch on incomplete evidence, a Windows miss or insufficien
     checkEvidence(report("legacy", 150), native, "win32-x64", "fixture"),
   ).toThrow();
   expect(() => checkEvidence(baseline, native, "win32-x64", "other")).toThrow();
+
+  for (const arch of ["x64", "arm64"]) {
+    const mac = (kind: string, privateMiB: number) => {
+      const r = report(kind, kind === "legacy" ? 200 : 90);
+      return {
+        ...r,
+        os: "darwin",
+        arch,
+        metric: "macOS ri_phys_footprint",
+        cases: r.cases.map((c) => ({
+          ...c,
+          privateSamples: c.samples
+            .slice(0, 5)
+            .map((row) => [privateMiB * 1048576, ...row.slice(1)]),
+        })),
+      };
+    };
+    const check = (candidate: unknown) =>
+      checkEvidence(mac("legacy", 200), candidate, "darwin-" + arch, "fixture");
+    expect(() => check(mac("native", 90))).not.toThrow();
+    expect(() => check(mac("native", 110))).toThrow();
+    const missing = mac("native", 90);
+    missing.cases[0]!.privateSamples.pop();
+    expect(() => check(missing)).toThrow();
+  }
 });
 
 async function initialize(home: string, command: Command, nativePath?: string) {

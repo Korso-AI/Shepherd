@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import {
   collect,
+  macOS,
   processRow,
   processInventory,
   matchingProcesses,
@@ -157,11 +158,16 @@ export function openSampler(
       const readings = new Map(snapshot?.map((row) => [row.pid, row]));
       const bytes = snapshot
         ? pids.map((pid) => readings.get(pid)!.bytes)
-        : await collect(pids, rows);
+        : await collect(pids, rows, macOS);
       const cpuMs = snapshot
         ? pids.reduce((sum, pid) => sum + readings.get(pid)!.cpuMs, 0)
         : await unixCpu(pids, family);
-      return { bytes, cpuMs, transients: family.length - expected.length };
+      return {
+        bytes,
+        cpuMs,
+        identities: expected,
+        transients: family.length - expected.length,
+      };
     },
     close() {
       stream?.close();

@@ -10,9 +10,13 @@ permissions:
   contents: read
 
 jobs:
-  windows-launchers:
+  launchers:
     if: github.event_name == 'pull_request'
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     defaults:
       run:
@@ -28,7 +32,7 @@ jobs:
       - run: npm run build -w @korso/shepherd
       - run: npm rebuild @korso/shepherd --offline
       - run: npx vitest run --config vitest.native.config.ts tools/team/artifacts.test.ts -t 'keeps both npm MCP aliases'
-      - run: node --import tsx tools/team/measure.ts legacy --quick --count=1
+      - run: node --import tsx tools/team/measure.ts legacy --quick --count=${{ runner.os == 'macOS' && '8' || '1' }}
   coordination:
     runs-on: ubuntu-latest
     timeout-minutes: 45
