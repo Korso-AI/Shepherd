@@ -17,7 +17,7 @@ const INTERRUPTED: &str = "Shepherd interrupted. Outcome of any pending change i
 pub struct Initialization {
     generation: u16,
     launch: Launch,
-    initialize: Option<Value>,
+    initialize: Option<Vec<u8>>,
     replay_id: String,
 }
 
@@ -25,7 +25,7 @@ pub fn resume(saved: &Initialization) -> io::Result<Channel> {
     let mut tx = ipc::connect(saved.generation)?;
     tx.send(&serde_json::to_vec(&saved.launch)?)?;
     if let Some(request) = &saved.initialize {
-        tx.send(&serde_json::to_vec(request)?)?;
+        tx.send(request)?;
     }
     Ok(tx)
 }
@@ -36,6 +36,34 @@ struct State {
     bytes: usize,
 }
 
+// Replacing a short client ID can expand a legal frame past MAX_FRAME.
+// In that case retain only the state used by mcp::initialize. The replay
+// response is private, so only pairing and elicitation affect the client.
+fn replay_frame(message: &mut Value, id: &str) -> io::Result<Vec<u8>> {
+    message["id"] = json!(id);
+    let frame = serde_json::to_vec(message)?;
+    if frame.len() <= MAX_FRAME {
+        return Ok(frame);
+    }
+    let params = &message["params"];
+    let client = params["clientInfo"]["name"]
+        .as_str()
+        .and_then(crate::hook::kind)
+        .unwrap_or("unknown");
+    let capabilities = if params["capabilities"]["elicitation"].is_object() {
+        json!({"elicitation":{}})
+    } else {
+        json!({})
+    };
+    Ok(serde_json::to_vec(&json!({
+        "jsonrpc":"2.0","id":id,"method":"initialize",
+        "params":{
+            "protocolVersion":crate::mcp::protocol_version(params),
+            "clientInfo":{"name":client,"version":"unknown"},
+            "capabilities":capabilities
+        }
+    }))?)
+}
 impl State {
     fn forward(&mut self, line: &[u8]) -> io::Result<()> {
         let Ok(mut message) = serde_json::from_slice::<Value>(line) else {
@@ -65,8 +93,7 @@ impl State {
             if message["method"] == "initialize" {
                 // Internal replay has no client-side pending entry. Keep its
                 // ID private so the client can immediately reuse its own ID.
-                message["id"] = json!(self.saved.replay_id);
-                self.saved.initialize = Some(message)
+                self.saved.initialize = Some(replay_frame(&mut message, &self.saved.replay_id)?)
             }
         }
         if let Some(tx) = &mut self.tx

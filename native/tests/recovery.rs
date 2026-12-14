@@ -78,9 +78,16 @@ fn interrupted_announce() {
     .unwrap();
     let mut a = Relay::start(&h, "a-test");
     let mut b = Relay::start(&h, "b-test");
-    for r in [&mut a, &mut b] {
+    for (index, r) in [&mut a, &mut b].into_iter().enumerate() {
         let mut init = legacy()["linked"][0]["request"].clone();
         init["params"]["clientInfo"]["name"] = json!("codex");
+        if index == 1 {
+            init["id"] = json!(1);
+            init["params"]["clientInfo"]["version"] = json!("");
+            let padding = ipc::MAX_FRAME - init.to_string().len();
+            init["params"]["clientInfo"]["version"] = json!("x".repeat(padding));
+            assert_eq!(init.to_string().len(), ipc::MAX_FRAME);
+        }
         r.send(init);
         assert!(r.next()["result"].is_object());
     }

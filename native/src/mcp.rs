@@ -16,6 +16,18 @@ pub fn tools() -> &'static [Value] {
     SURFACE["tools"].as_array().unwrap()
 }
 
+pub(crate) fn protocol_version(p: &Value) -> &str {
+    p["protocolVersion"]
+        .as_str()
+        .filter(|v| {
+            matches!(
+                *v,
+                "2024-10-07" | "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+            )
+        })
+        .unwrap_or("2025-11-25")
+}
+
 async fn initialize(s: &mut Session, p: &Value) -> Value {
     s.client = p["clientInfo"]["name"].as_str().map(str::to_owned);
     if s.active.is_some() {
@@ -37,15 +49,7 @@ async fn initialize(s: &mut Session, p: &Value) -> Value {
         }
         SURFACE["dormant"].as_str().unwrap().to_owned()
     };
-    let version = p["protocolVersion"]
-        .as_str()
-        .filter(|v| {
-            matches!(
-                *v,
-                "2024-10-07" | "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
-            )
-        })
-        .unwrap_or("2025-11-25");
+    let version = protocol_version(p);
     json!({"protocolVersion":version,"serverInfo":{"name":"shepherd","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{"listChanged":true}},"instructions":instructions})
 }
 
