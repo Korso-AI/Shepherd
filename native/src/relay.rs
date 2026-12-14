@@ -6,6 +6,7 @@ use std::{
 
 pub fn run(generation: u16) -> io::Result<()> {
     let mut tx = ipc::connect(generation)?;
+    tx.send(&serde_json::to_vec(&crate::context::Launch::capture()?)?)?;
     let mut rx = tx.try_clone()?;
     thread::Builder::new().spawn(move || {
         let mut stdout = io::stdout().lock();

@@ -118,6 +118,7 @@ pub fn connect(generation: u16) -> io::Result<Channel> {
                 if child.is_none() {
                     let mut command = Command::new(std::env::current_exe()?);
                     command
+                        .env_remove("TEAM_TOKEN")
                         .arg("daemon")
                         .arg(generation.to_string())
                         .stdin(Stdio::null())
