@@ -8,7 +8,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { summarize } from "./measure.js";
+import { onSchedule, summarize } from "./measure.js";
 
 import {
   release,
@@ -106,7 +106,7 @@ export function checkEvidence(
         item.latencyMs.length !== item.agents ||
         item.gitReports !== Math.min(4, item.agents) ||
         item.peakMiB < item.medianMiB ||
-        item.offsetsMs.some((ms, i) => Math.abs(ms - (i + 1) * 1000) > 1000)
+        item.offsetsMs.some((ms, i) => !onSchedule(i + 1, ms))
       )
         throw new Error("Incomplete benchmark case");
     }

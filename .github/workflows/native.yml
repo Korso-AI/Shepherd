@@ -10,6 +10,25 @@ permissions:
   contents: read
 
 jobs:
+  windows-launchers:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -b packages/shared
+      - run: npm run build -w @korso/shepherd
+      - run: npm rebuild @korso/shepherd --offline
+      - run: npx vitest run --config vitest.native.config.ts tools/team/artifacts.test.ts -t 'keeps both npm MCP aliases'
+      - run: node --import tsx tools/team/measure.ts legacy --quick --count=1
   coordination:
     runs-on: ubuntu-latest
     timeout-minutes: 45
