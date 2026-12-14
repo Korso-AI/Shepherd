@@ -10,7 +10,7 @@ import {
 } from "./collectors.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { summarize } from "./measure.js";
+import { summarize, onSchedule } from "./measure.js";
 
 it("shared daemon counted once", () =>
   expect(summarize([[1048576, 1048576], [3145728], [4194304]])).toEqual({
@@ -181,4 +181,11 @@ it("rejects a persistent late native wrapper and promotes its exact identity for
     native.close();
     baseline.close();
   }
+});
+
+it("requires a complete sample inside the release timing tolerance", () => {
+  expect(onSchedule(1, 1000)).toBe(true);
+  expect(onSchedule(300, 301000)).toBe(true);
+  expect(onSchedule(15, 16456)).toBe(false);
+  expect(onSchedule(15, 13999)).toBe(false);
 });
