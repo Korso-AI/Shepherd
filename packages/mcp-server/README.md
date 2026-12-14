@@ -18,6 +18,16 @@ The marker names the workspace and wins over the `WORKSPACE` env var. `WORKSPACE
 
 ## 1. Install
 
+If Shepherd already works on your machine, you can switch to the shared native
+runtime with `npx -y @korso/shepherd@0.12.0 install`. It detects existing
+Shepherd entries in Codex, Claude Code, Cursor and Pi. To choose clients
+explicitly, append their names, such as `install codex claude`.
+The installer verifies the release signature and digest before running the
+download. It keeps the hub and token settings and reports custom hooks it
+preserved. Save the printed restore command and protect the backups in
+`~/.shepherd/backups`. Start a fresh agent in a linked repository and run
+`sync`. Existing sessions keep using their original launcher.
+
 The server is published to npm and runs via `npx` — no clone or build required
 (Node 20+):
 

@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## Unreleased
 
+## [@korso/shepherd 0.12.0](https://www.npmjs.com/package/@korso/shepherd/v/0.12.0) — 2026-12-14
+
+### Added
+
+- Run `npx -y @korso/shepherd@0.12.0 install` to switch existing Shepherd
+  clients to the signed native runtime. Ordinary MCP launches stay on npm.
+
 ## [@korso/shepherd 0.11.5](https://www.npmjs.com/package/@korso/shepherd/v/0.11.5) — 2026-12-14
 
 ### Fixed

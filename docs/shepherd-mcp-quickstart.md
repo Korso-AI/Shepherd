@@ -16,6 +16,19 @@ or you deploy one first: see
 
 ## Native pilot
 
+For a machine that already runs Shepherd, run the following once per user.
+
+```sh
+npx -y @korso/shepherd@0.12.0 install
+```
+
+This checks for Shepherd settings in Codex, Claude Code, Cursor and Pi,
+then verifies the platform download against the key pinned in the npm
+package. To limit the change to specific clients, append their names, for
+example `install codex claude`. Keep the printed restore command, check
+any conflicts and follow step 3 below. To undo, run the printed command
+and restart the client. Manual verification and installation follow.
+
 Follow the npm instructions below for normal setup and on unsupported platforms.
 Pilot builds target `win32-x64`, `darwin-x64`, `darwin-arm64`, `linux-x64` and
 `linux-arm64`. Only use a [reviewed staging build](../README.md#native-release-staging).
