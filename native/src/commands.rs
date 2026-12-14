@@ -210,15 +210,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    let browser = match strings.as_slice() {
-        ["team", "accept"] => Some(format!("/shepherd/join/{}", code()?)),
-        ["account", "delete"] => Some("/shepherd/account/delete".into()),
-        ["billing"] => {
-            eprintln!("Open Config, then Billing in your workspace.");
-            Some("/shepherd".into())
-        }
-        _ => None,
-    };
+    let browser = browser_path(&strings)?;
     if let Some(path) = browser {
         return Ok(login::browser_action(&path)?);
     }
@@ -266,4 +258,22 @@ pub fn run(args: &[String]) -> io::Result<()> {
             .map_err(|_| io::Error::other("Token revoked, but local credential removal failed."))?;
     }
     print(result)
+}
+
+fn browser_path(strings: &[&str]) -> io::Result<Option<String>> {
+    Ok(match strings {
+        ["team", "accept"] => Some(format!("/shepherd/join/{}", code()?)),
+        ["account", "delete"] => Some("/shepherd/account/delete".into()),
+        ["billing"] => Some("/shepherd/account".into()),
+        _ => None,
+    })
+}
+
+#[test]
+fn billing_opens_account_page() {
+    assert_eq!(
+        browser_path(&["billing"]).unwrap().as_deref(),
+        Some("/shepherd/account")
+    );
+    assert!(browser_path(&["billing", "extra"]).unwrap().is_none());
 }

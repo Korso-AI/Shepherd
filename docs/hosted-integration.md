@@ -26,3 +26,25 @@ Set `OPERATOR_IDENTITY_SECRET` on both the hub and BFF for `/admin/*` analytics.
 
 See the root README's "Deploying the hub (GCP)" section for the full deploy
 walkthrough.
+
+## Dashboard cutover
+
+The console source still uses the board and pins `@korso/shepherd-ui`. The
+latest deployment failed and the live `/shepherd` check returned 404.
+Keep shipping the self-host dashboard, UI package and publishing workflow.
+Keep the npm MCP release and all previously published versions available.
+
+Before removing either dashboard, identify every consumer and verify the
+deployed console revision. With two test accounts, check sign-in, recovery,
+old invite links, device revocation, team permissions, account deletion,
+billing at `/shepherd/account` and existing checkout returns. Verify feedback
+and staff access. On a disposable self-host install, test fresh setup and
+upgrade, status, announcements and both generations of MCP clients. Transfer
+dashboard coverage to replacement workflows before retiring shell tests.
+
+Rehearse rollback before cutover. Record a working hub image digest and a
+verified console deployment with its pinned UI. Redeploy that image with
+the same configuration and restore that console revision, keeping the
+database and migrations intact. Verify health, anonymous landscape rejection,
+authenticated status, both clients, board assets and account access again.
+A failed deployment or a 404 is unsuitable as a rollback target.

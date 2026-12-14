@@ -10,7 +10,8 @@
  * no-DB.
  */
 
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { vi, describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import { createHash, createHmac } from "node:crypto";
 import pg from "pg";
 import {
@@ -31,6 +32,11 @@ import { WorkspaceLandscapeResponse } from "@shepherd/shared";
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+vi.mock(import("node:fs"), async (original) => {
+  const fs = await original();
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+});
 
 const TEST_TOKEN = "secret-test-token";
 const ALLOWED_WS = "test-ws";
@@ -194,6 +200,27 @@ describe.skipIf(!dbAvailable)(
       resetContext();
       await appPool.end();
       await pool.end();
+    });
+
+    it("keeps API access protected when the dashboard build is missing", async () => {
+      await seedWorkspace(pool);
+      vi.mocked(readFileSync).mockImplementationOnce(() => {
+        throw new Error("missing dashboard index");
+      });
+      const api = buildServer();
+      try {
+        expect((await api.inject("/health")).statusCode).toBe(200);
+        expect((await api.inject("/")).body).not.toContain("/assets/");
+        expect((await api.inject("/workspace/landscape")).statusCode).toBe(401);
+        const res = await api.inject({
+          url: "/workspace/landscape",
+          headers: { authorization: AUTH_HEADER },
+        });
+        expect(res.statusCode).toBe(200);
+        WorkspaceLandscapeResponse.parse(res.json());
+      } finally {
+        await api.close();
+      }
     });
 
     const routes = [
