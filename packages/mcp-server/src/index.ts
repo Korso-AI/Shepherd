@@ -21,8 +21,10 @@ import {
 import { quickChain, ancestorChain } from "./processTree.js";
 import { autoInstallHooks, detectClient } from "./hookInstall.js";
 import { PACKAGE_VERSION } from "./version.js";
+import { installNative } from "./installNative.js";
 
 async function main(): Promise<void> {
+  if (process.argv[2] === "install") return installNative(process.argv.slice(3));
   const config = loadConfig();
   const hubClient = createHubClient({
     hubUrl: config.HUB_URL,
