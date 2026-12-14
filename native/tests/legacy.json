@@ -1202,7 +1202,7 @@
         ],
         "announcements": [
           {
-            "id": 2,
+            "id": 4,
             "fromAgentName": "peer",
             "fromHuman": "person",
             "targetAgentName": "agent-1",
@@ -1233,7 +1233,7 @@
       "announcementId": 3,
       "announcements": [
         {
-          "id": 2,
+          "id": 5,
           "fromAgentName": "peer",
           "fromHuman": "person",
           "targetAgentName": "agent-1",
@@ -1246,7 +1246,7 @@
       "ok": true,
       "announcements": [
         {
-          "id": 2,
+          "id": 6,
           "fromAgentName": "peer",
           "fromHuman": "person",
           "targetAgentName": "agent-1",

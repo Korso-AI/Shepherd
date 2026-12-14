@@ -102,7 +102,18 @@ async fn serve(
     tick.tick().await;
     loop {
         let visible = session.as_ref().is_some_and(|s| s.visible());
+        let delay = session
+            .as_ref()
+            .and_then(|s| s.next_beat)
+            .map(|due| due.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or(Duration::from_secs(3600));
         let reply = tokio::select! {
+            _ = tokio::time::sleep(delay) => {
+                if let Some(s) = &mut session {
+                    let _ = crate::scheduler::tick(s, std::time::Instant::now()).await;
+                }
+                None
+            },
 
             _ = tick.tick() => match &mut session {
                 Some(s) => s.poll().await,

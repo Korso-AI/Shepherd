@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 pub type Request = JsonRpcRequest<ClientRequest>;
 pub type Response = Value;
-static SURFACE: LazyLock<Value> =
+pub(crate) static SURFACE: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("surface.json")).unwrap());
 pub fn tools() -> &'static [Value] {
     SURFACE["tools"].as_array().unwrap()
@@ -18,6 +18,9 @@ pub fn tools() -> &'static [Value] {
 
 async fn initialize(s: &mut Session, p: &Value) -> Value {
     s.client = p["clientInfo"]["name"].as_str().map(str::to_owned);
+    if s.active.is_some() {
+        s.mail.initialize(&s.ctx, s.client.as_deref())
+    }
     let instructions = if s.ctx.linked {
         SURFACE["linked"]
             .as_str()
@@ -130,6 +133,11 @@ async fn call(s: &mut Session, name: &str, args: Value) -> Result<String, String
     let path = format!("/{name}");
     let mut text = match coordinate(s, &path, body).await {
         Ok(text) => text,
+        Err(Error::Status(429)) => {
+            return Ok(
+                "Shepherd capacity exceeded - coordination degraded. Try again later.".into(),
+            );
+        }
         Err(Error::Malformed) => {
             return Ok(
                 "Coordination hub returned an invalid response — proceeding uncoordinated.".into(),
@@ -142,6 +150,11 @@ async fn call(s: &mut Session, name: &str, args: Value) -> Result<String, String
             ));
         }
     };
+    if s.degraded {
+        text.push_str(
+            "\n\nShepherd coordination degraded: presence update failed. Verify with sync.",
+        );
+    }
     for extra in [s.guidance.take(), s.notice()].into_iter().flatten() {
         text.push_str("\n\n");
         text.push_str(&extra)
@@ -150,7 +163,7 @@ async fn call(s: &mut Session, name: &str, args: Value) -> Result<String, String
 }
 async fn coordinate(s: &mut Session, path: &str, body: Value) -> Result<String, Error> {
     let ctx = &s.ctx;
-    let (l, id) = match path {
+    let (mut l, id) = match path {
         "/work" => {
             let r: WorkResponse = hub::request(ctx, path, Some(body)).await?;
             (r.landscape, Some(r.work_item_id))
@@ -174,6 +187,7 @@ async fn coordinate(s: &mut Session, path: &str, body: Value) -> Result<String, 
                     r.announcements,
                 )
             };
+            let items = s.mail.merge(items);
             if !items.is_empty() {
                 base.push_str("\n\n");
                 base.push_str(&format::announcements(&items, false))
@@ -181,15 +195,20 @@ async fn coordinate(s: &mut Session, path: &str, body: Value) -> Result<String, 
             return Ok(base);
         }
     };
-    let mut text = format::landscape(&l, &s.active.as_ref().unwrap().agent_name, id.as_deref());
+    // Cancellation during Git rendering must not consume queued mail.
+    let mut section = String::new();
     if !l.change_records.is_empty() {
         let launch = ctx.launch.clone();
-        if let Ok(section) =
-            tokio::task::spawn_blocking(move || format::changes(&launch, &l.change_records)).await
+        let records = std::mem::take(&mut l.change_records);
+        if let Ok(rendered) =
+            tokio::task::spawn_blocking(move || format::changes(&launch, &records)).await
         {
-            text.push_str(&section)
+            section = rendered;
         }
     }
+    l.announcements = s.mail.merge(l.announcements);
+    let mut text = format::landscape(&l, &s.active.as_ref().unwrap().agent_name, id.as_deref());
+    text.push_str(&section);
     Ok(text)
 }
 pub(crate) mod connection;

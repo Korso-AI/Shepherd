@@ -14,6 +14,10 @@ fn main() -> io::Result<()> {
         [mode] if mode == "mcp" => relay::run(generation(
             &env::var("SHEPHERD_GENERATION").unwrap_or_else(|_| "1".into()),
         )?),
+        [mode, args @ ..] if mode == "inbox-hook" => {
+            shepherd::hook::run(args);
+            Ok(())
+        }
         [mode, g] if mode == "daemon" => daemon::serve(generation(g)?),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }

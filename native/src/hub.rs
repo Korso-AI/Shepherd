@@ -46,6 +46,7 @@ pub async fn request<T: DeserializeOwned>(
     path: &str,
     body: Option<Value>,
 ) -> Result<T, Error> {
+    crate::scheduler::admit(ctx, path)?;
     let client = CLIENT.as_ref().map_err(|_| Error::Unavailable)?;
     let url = format!("{}{path}", ctx.hub_url);
     let req = match body {
@@ -53,6 +54,9 @@ pub async fn request<T: DeserializeOwned>(
         None => client.get(url),
     };
     let mut res = req.bearer_auth(&ctx.token).send().await?;
+    if res.status().as_u16() == 429 {
+        crate::scheduler::throttle(ctx)
+    }
     if !res.status().is_success() {
         return Err(Error::Status(res.status().as_u16()));
     }

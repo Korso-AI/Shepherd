@@ -16,9 +16,10 @@ const claim = {
   pathGlobs: ["src/**"],
   expiresAt: "later",
 };
-const announcements = [
+// A tool fetch marks the IDs delivered. Subsequent tools receive fresh IDs.
+const announcements = (id) => [
   {
-    id: 2,
+    id,
     fromAgentName: "peer",
     fromHuman: "person",
     targetAgentName: "agent-1",
@@ -30,7 +31,7 @@ const landscape = {
   conflicts: [claim],
   activeClaims: [claim],
   yourClaims: [claim],
-  announcements,
+  announcements: announcements(2),
   changeRecords: [
     {
       agentName: "peer",
@@ -48,9 +49,9 @@ const landscape = {
 };
 const responses = {
   work: { workItemId, landscape },
-  sync: { landscape },
-  announce: { ok: true, announcementId: 3, announcements },
-  done: { ok: true, announcements },
+  sync: { landscape: { ...landscape, announcements: announcements(4) } },
+  announce: { ok: true, announcementId: 3, announcements: announcements(5) },
+  done: { ok: true, announcements: announcements(6) },
 };
 const hub = createServer((req, res) => {
   req.resume();

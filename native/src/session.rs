@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 mod notice;
 pub struct Session {
     pub ctx: Context,
+    pub(crate) mail: crate::mailbox::Mailbox,
+    pub(crate) next_beat: Option<Instant>,
+    pub(crate) degraded: bool,
     pub active: Option<JoinResponse>,
     pub failure: Option<Error>,
     pub client: Option<String>,
@@ -22,6 +25,9 @@ pub struct Session {
 pub async fn open(ctx: Context) -> Session {
     let mut session = Session {
         ctx,
+        mail: Default::default(),
+        next_beat: None,
+        degraded: false,
         active: None,
         failure: None,
         client: None,
@@ -53,6 +59,7 @@ impl Session {
     }
     fn cause(&self) -> &'static str {
         match self.failure {
+            Some(Error::Status(429)) => "capacity exceeded, coordination degraded",
             Some(Error::Status(401)) => "hub rejected the team token (check SHEPHERD/TEAM token)",
             Some(Error::Status(400) | Error::Malformed) => {
                 "hub rejected the join (workspace/branch not allowed, or returned an invalid response)"
@@ -102,6 +109,10 @@ impl Session {
         };
         match result {
             Ok(active) => {
+                self.mail = Default::default();
+                self.mail.advertise(ctx, self.client.as_deref());
+                self.next_beat = Some(crate::scheduler::first(ctx));
+                self.degraded = false;
                 self.active = Some(active);
                 self.failure = None
             }
@@ -112,6 +123,9 @@ impl Session {
         }
     }
     pub async fn leave(&mut self) {
+        self.mail = Default::default();
+        self.next_beat = None;
+        self.degraded = false;
         if let Some(active) = self.active.take() {
             let _ = hub::request::<Value>(
                 &self.ctx,
