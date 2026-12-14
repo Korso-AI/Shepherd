@@ -348,6 +348,116 @@
         "id": 8,
         "method": "tools/call",
         "params": {
+          "name": "work",
+          "arguments": {
+            "intent": 5,
+            "pathGlobs": [
+              false
+            ],
+            "ttlSeconds": 0
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool work: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"string\",\n    \"received\": \"number\",\n    \"path\": [\n      \"intent\"\n    ],\n    \"message\": \"Expected string, received number\"\n  },\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"string\",\n    \"received\": \"boolean\",\n    \"path\": [\n      \"pathGlobs\",\n      0\n    ],\n    \"message\": \"Expected string, received boolean\"\n  },\n  {\n    \"code\": \"too_small\",\n    \"minimum\": 0,\n    \"type\": \"number\",\n    \"inclusive\": false,\n    \"exact\": false,\n    \"message\": \"Number must be greater than 0\",\n    \"path\": [\n      \"ttlSeconds\"\n    ]\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0",
+        "id": 8
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+          "name": "work",
+          "arguments": {
+            "intent": "",
+            "pathGlobs": []
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool work: [\n  {\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"type\": \"string\",\n    \"inclusive\": true,\n    \"exact\": false,\n    \"message\": \"String must contain at least 1 character(s)\",\n    \"path\": [\n      \"intent\"\n    ]\n  },\n  {\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"type\": \"array\",\n    \"inclusive\": true,\n    \"exact\": false,\n    \"message\": \"Array must contain at least 1 element(s)\",\n    \"path\": [\n      \"pathGlobs\"\n    ]\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0",
+        "id": 9
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {
+          "name": "announce",
+          "arguments": {
+            "body": "ok",
+            "target": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool announce: [\n  {\n    \"code\": \"too_big\",\n    \"maximum\": 256,\n    \"type\": \"string\",\n    \"inclusive\": true,\n    \"exact\": false,\n    \"message\": \"String must contain at most 256 character(s)\",\n    \"path\": [\n      \"target\"\n    ]\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0",
+        "id": 10
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": {
+          "name": "done",
+          "arguments": {
+            "workItemId": "invalid"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool done: [\n  {\n    \"validation\": \"uuid\",\n    \"code\": \"invalid_string\",\n    \"message\": \"Invalid uuid\",\n    \"path\": [\n      \"workItemId\"\n    ]\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0",
+        "id": 11
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {
           "name": "unknown",
           "arguments": {}
         }
@@ -363,13 +473,13 @@
           "isError": true
         },
         "jsonrpc": "2.0",
-        "id": 8
+        "id": 12
       }
     },
     {
       "request": {
         "jsonrpc": "2.0",
-        "id": 9,
+        "id": 13,
         "method": "tools/call",
         "params": {
           "name": "decline",
@@ -386,13 +496,13 @@
           ]
         },
         "jsonrpc": "2.0",
-        "id": 9
+        "id": 13
       }
     },
     {
       "request": {
         "jsonrpc": "2.0",
-        "id": 10,
+        "id": 14,
         "method": "tools/call",
         "params": {
           "name": "unlink",
@@ -409,13 +519,13 @@
           ]
         },
         "jsonrpc": "2.0",
-        "id": 10
+        "id": 14
       }
     },
     {
       "request": {
         "jsonrpc": "2.0",
-        "id": 11,
+        "id": 15,
         "method": "tools/call",
         "params": {
           "name": "link",
@@ -432,7 +542,7 @@
           ]
         },
         "jsonrpc": "2.0",
-        "id": 11
+        "id": 15
       }
     }
   ],
@@ -785,6 +895,116 @@
         "id": 8,
         "method": "tools/call",
         "params": {
+          "name": "work",
+          "arguments": {
+            "intent": 5,
+            "pathGlobs": [
+              false
+            ],
+            "ttlSeconds": 0
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool work: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"string\",\n    \"received\": \"number\",\n    \"path\": [\n      \"intent\"\n    ],\n    \"message\": \"Expected string, received number\"\n  },\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"string\",\n    \"received\": \"boolean\",\n    \"path\": [\n      \"pathGlobs\",\n      0\n    ],\n    \"message\": \"Expected string, received boolean\"\n  },\n  {\n    \"code\": \"too_small\",\n    \"minimum\": 0,\n    \"type\": \"number\",\n    \"inclusive\": false,\n    \"exact\": false,\n    \"message\": \"Number must be greater than 0\",\n    \"path\": [\n      \"ttlSeconds\"\n    ]\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0",
+        "id": 8
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+          "name": "work",
+          "arguments": {
+            "intent": "",
+            "pathGlobs": []
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool work: [\n  {\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"type\": \"string\",\n    \"inclusive\": true,\n    \"exact\": false,\n    \"message\": \"String must contain at least 1 character(s)\",\n    \"path\": [\n      \"intent\"\n    ]\n  },\n  {\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"type\": \"array\",\n    \"inclusive\": true,\n    \"exact\": false,\n    \"message\": \"Array must contain at least 1 element(s)\",\n    \"path\": [\n      \"pathGlobs\"\n    ]\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0",
+        "id": 9
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {
+          "name": "announce",
+          "arguments": {
+            "body": "ok",
+            "target": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool announce: [\n  {\n    \"code\": \"too_big\",\n    \"maximum\": 256,\n    \"type\": \"string\",\n    \"inclusive\": true,\n    \"exact\": false,\n    \"message\": \"String must contain at most 256 character(s)\",\n    \"path\": [\n      \"target\"\n    ]\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0",
+        "id": 10
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": {
+          "name": "done",
+          "arguments": {
+            "workItemId": "invalid"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "MCP error -32602: Input validation error: Invalid arguments for tool done: [\n  {\n    \"validation\": \"uuid\",\n    \"code\": \"invalid_string\",\n    \"message\": \"Invalid uuid\",\n    \"path\": [\n      \"workItemId\"\n    ]\n  }\n]"
+            }
+          ],
+          "isError": true
+        },
+        "jsonrpc": "2.0",
+        "id": 11
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {
           "name": "unknown",
           "arguments": {}
         }
@@ -800,13 +1020,13 @@
           "isError": true
         },
         "jsonrpc": "2.0",
-        "id": 8
+        "id": 12
       }
     },
     {
       "request": {
         "jsonrpc": "2.0",
-        "id": 9,
+        "id": 13,
         "method": "tools/call",
         "params": {
           "name": "decline",
@@ -823,13 +1043,13 @@
           ]
         },
         "jsonrpc": "2.0",
-        "id": 9
+        "id": 13
       }
     },
     {
       "request": {
         "jsonrpc": "2.0",
-        "id": 10,
+        "id": 14,
         "method": "tools/call",
         "params": {
           "name": "unlink",
@@ -847,13 +1067,13 @@
           "isError": true
         },
         "jsonrpc": "2.0",
-        "id": 10
+        "id": 14
       }
     },
     {
       "request": {
         "jsonrpc": "2.0",
-        "id": 11,
+        "id": 15,
         "method": "tools/call",
         "params": {
           "name": "link",
@@ -870,7 +1090,7 @@
           ]
         },
         "jsonrpc": "2.0",
-        "id": 11
+        "id": 15
       }
     }
   ],

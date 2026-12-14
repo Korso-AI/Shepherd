@@ -174,6 +174,7 @@ impl Session {
         self.pending = None;
         self.tripwire = None;
         if switching {
+            self.guidance = None;
             self.failure = None;
             self.leave().await
         }
@@ -194,6 +195,7 @@ impl Session {
     pub async fn unlink(&mut self) -> Result<String, String> {
         let result = consent::unlink(&mut self.ctx);
         if !self.ctx.linked {
+            self.guidance = None;
             self.leave().await;
             self.failure = None
         }

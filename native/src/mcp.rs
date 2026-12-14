@@ -87,30 +87,8 @@ pub async fn dispatch(s: &mut Session, request: Request) -> Response {
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
 
-fn invalid(name: &str, args: &Value) -> String {
-    let schema = &tools().iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
-    let mut missing = Vec::new();
-    for key in schema["required"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        if args.get(key).is_some() {
-            continue;
-        }
-        let Some(expected) = schema["properties"][key]["type"].as_str() else {
-            continue;
-        };
-        missing.push(format!("  {{\n    \"code\": \"invalid_type\",\n    \"expected\": \"{expected}\",\n    \"received\": \"undefined\",\n    \"path\": [\n      \"{key}\"\n    ],\n    \"message\": \"Required\"\n  }}"));
-    }
-    let detail = if missing.is_empty() {
-        "Check the tool input schema.".into()
-    } else {
-        format!("[\n{}\n]", missing.join(",\n"))
-    };
-    format!("MCP error -32602: Input validation error: Invalid arguments for tool {name}: {detail}")
-}
+mod validation;
+use validation::invalid;
 async fn call(s: &mut Session, name: &str, args: Value) -> Result<String, String> {
     if !tools().iter().any(|t| t["name"] == name) {
         return Err(format!("MCP error -32602: Tool {name} not found"));

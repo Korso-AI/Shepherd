@@ -435,3 +435,39 @@ async fn elicitation_is_session_local_and_requires_accept() {
     assert!(s.active.is_some());
     assert!(s.guidance.is_some());
 }
+#[tokio::test]
+async fn popup_guidance_stays_with_its_link() {
+    let h = hub(|path, _, _| match path {
+        "/workspaces" => (
+            200,
+            json!({"workspaces":[{"slug":"alpha","id":"1","name":"Team","role":"member","isOwner":false},{"slug":"beta","id":"2","name":"Other","role":"admin","isOwner":true}]}),
+        ),
+        "/join" => (200, joined()),
+        _ => (200, legacy()["responses"]["sync"].clone()),
+    });
+    for unlink in [false, true] {
+        let tmp = fixture(false);
+        let mut ctx = context(&tmp, &h);
+        ctx.launch
+            .env
+            .insert("SHEPHERD_TOKEN".into(), ctx.token.clone());
+        let mut s = session::open(ctx).await;
+        s.pending = Some((Instant::now(), vec!["alpha".into()]));
+        s.answer(&json!({"action":"accept","content":{"decision":"alpha"}}))
+            .await;
+        assert!(s.guidance.is_some());
+        if unlink {
+            invoke(&mut s, rpc("unlink")).await;
+        }
+        let mut req = rpc("link");
+        req["params"]["arguments"] = json!({"workspace":if unlink{"alpha"}else{"beta"}});
+        assert!(
+            invoke(&mut s, req)
+                .await
+                .to_string()
+                .contains("coordinating in")
+        );
+        let result = invoke(&mut s, rpc("sync")).await.to_string();
+        assert!(result.contains("CONFLICTS") && !result.contains("coordination is NOW ACTIVE"));
+    }
+}
