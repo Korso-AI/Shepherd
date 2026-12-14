@@ -556,8 +556,12 @@ warms an isolated npm cache with the published package and runs offline thereaft
 - After two heartbeat intervals and two observed beats per client, take 300
   one-second samples. Compare median and peak private resident MiB within one OS.
   Windows uses WorkingSetPrivate including console hosts. Linux sums smaps_rollup
-  private clean, dirty and huge pages. macOS counts private resident pages through
-  proc_regioninfo. The pinned process family includes launchers, wrappers and the
+  private clean, dirty and huge pages. Apple Silicon counts private resident pages
+  through proc_regioninfo. On Intel Mac runners, walking the regions of 32 agents
+  can take ten seconds. There, sample the kernel's physical footprint each second
+  and start a separate private resident page count every minute. Report these
+  separately. Both medians must fall by at least half at 32 agents.
+  The pinned process family includes launchers, wrappers and the
   daemon once. Track late descendants by PID and start time. Five consecutive
   observations trigger a native wrapper failure or restart the baseline window
   with that process pinned. A second baseline expansion fails the run. Short-lived

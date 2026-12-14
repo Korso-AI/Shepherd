@@ -25,6 +25,8 @@ import {
 } from "./benchmarkFixture.js";
 import {
   daemonPids,
+  collect,
+  intelMac,
   memoryMetric,
   processInventory,
   closePeers,
@@ -220,6 +222,9 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
   );
   const offsetsMs: number[] = [];
   const transientCounts: number[] = [];
+  // Region walks can take many seconds on virtualized Intel Macs. Keep their
+  // own evidence alongside the one-second kernel footprint measurements.
+  const sweeps: Promise<number[]>[] = [];
   try {
     let initial = await sampler.read(expected);
     let start = performance.now();
@@ -251,6 +256,8 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
             "Missed sample deadline. Restarting the full five-minute window.",
           );
         }
+        await Promise.all(sweeps);
+        sweeps.length = 0;
         initial = sample;
         start = performance.now();
         samples.length = offsetsMs.length = transientCounts.length = 0;
@@ -258,12 +265,23 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
         continue;
       }
       offsetsMs.push(elapsedMs);
+      if (intelMac && (index - 1) % 60 === 0) {
+        const rows = sample.identities;
+        const sweep = collect(
+          rows.map((row) => row.pid),
+          rows,
+        );
+        // Attach a handler immediately. The awaited original must still pass.
+        void sweep.catch(() => {});
+        sweeps.push(sweep);
+      }
       samples.push(sample.bytes);
       transientCounts.push(sample.transients);
       cpuMs = sample.cpuMs - initial.cpuMs;
     }
     return {
       ...summarize(samples),
+      ...(intelMac ? { privateSamples: await Promise.all(sweeps) } : {}),
       cpuMs,
       offsetsMs,
       transientCounts,
@@ -272,6 +290,7 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
     };
   } finally {
     sampler.close();
+    await Promise.allSettled(sweeps);
   }
 }
 
