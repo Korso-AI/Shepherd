@@ -266,6 +266,39 @@ function commit(clone: string, subject: string) {
   );
 }
 
+/** Capture exit status from launch through EOF, including premature exits. */
+export function watchRelay(child: ChildProcessWithoutNullStreams) {
+  const closed = new Promise<void>((resolveClose) =>
+    child.once("close", () => resolveClose()),
+  );
+  return async (timeoutMs = 5000) => {
+    const premature =
+      child.exitCode !== null ||
+      child.signalCode !== null ||
+      child.stdin.destroyed;
+    child.stdin.end();
+    let timedOut = false;
+    const kill = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+      // A leaked daemon pipe can otherwise keep the close event pending
+      // even after the relay itself exits.
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.stdin.destroy();
+    }, timeoutMs);
+    await closed;
+    clearTimeout(kill);
+    if (
+      premature ||
+      timedOut ||
+      child.exitCode !== 0 ||
+      child.signalCode !== null
+    )
+      throw new Error("MCP child exited unexpectedly or timed out");
+  };
+}
+
 function launch(config: Local, transcript: unknown[]) {
   const native =
     process.env.SHEPHERD_NATIVE_BIN ??
@@ -282,25 +315,15 @@ function launch(config: Local, transcript: unknown[]) {
       env: privateEnvironment(config),
     },
   );
-  const closed = new Promise<void>((resolveClose) =>
-    child.once("close", () => resolveClose()),
-  );
   child.on("error", () => child.stdout.destroy());
   child.stdin.on("error", () => child.stdout.destroy());
   // The MCP client's diagnostics may contain local paths or opaque values.
   child.stderr.resume();
 
   const mcp = mcpConnection(child, transcript);
-  return {
-    mcp,
-    async close() {
-      child.stdin.end();
-      const kill = setTimeout(() => child.kill(), 2_000);
-      await closed;
-      clearTimeout(kill);
-    },
-  };
+  return { mcp, close: watchRelay(child) };
 }
+
 async function initialize(
   { mcp }: ReturnType<typeof launch>,
   client: PeerConfig["client"],
@@ -319,6 +342,10 @@ async function initialize(
     throw new Error("Unexpected MCP version");
   mcp.notify("notifications/initialized");
   await mcp.request("tools/list");
+}
+/** Synthetic join label for correlating overload denials with actual relays. */
+export function overloadHuman(index: number) {
+  return "Overload Alice " + index;
 }
 const file = "src/reference.txt";
 async function drivePeer(
@@ -339,13 +366,33 @@ async function drivePeer(
     const transcript: unknown[] = [];
     const redact = frameRedactor(local);
     for (let i = 0; i < config.count; i++)
-      peers.push(launch(local, transcript));
+      peers.push(
+        launch(
+          config.scenario === "overload"
+            ? { ...local, human: overloadHuman(i) }
+            : local,
+          transcript,
+        ),
+      );
     await Promise.all(peers.map((peer) => initialize(peer, config.client)));
     writeFrame({ ready: true });
     while (true) {
       const item = await commands.next();
       if (item.done) throw new Error("driver closed");
       const frame: unknown = JSON.parse(item.value);
+      if (frame === "sync-all" && config.scenario === "overload") {
+        // A single burst keeps the overload independent of sequential Git
+        // latency and the hub's one-per-second refill while testing it.
+        const results = await Promise.all(
+          peers.map(async ({ mcp }) =>
+            toolResult.parse(
+              await mcp.request("tools/call", { name: "sync", arguments: {} }),
+            ),
+          ),
+        );
+        writeFrame(redact.scrub(results));
+        continue;
+      }
       if (frame === "commit") {
         await writeFile(join(clone, file), "Committed by peer A\n");
         commit(clone, "Implement reference file change");
@@ -375,9 +422,14 @@ async function drivePeer(
       writeFrame({ result: redact.scrub(result.data) });
     }
   } finally {
-    await Promise.all(peers.map((peer) => peer.close()));
-    await rm(home, { recursive: true, force: true, maxRetries: 5 });
+    await closeRelays(peers, home);
   }
+}
+async function closeRelays(peers: ReturnType<typeof launch>[], home: string) {
+  const exits = await Promise.allSettled(peers.map((peer) => peer.close()));
+  await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  if (exits.some((exit) => exit.status === "rejected"))
+    throw new Error("MCP cleanup failed");
 }
 /** Run the same stdin/stdout scenario driver on a local or remote peer host. */
 export async function runPeer(config: PeerConfig): Promise<PeerTrace> {

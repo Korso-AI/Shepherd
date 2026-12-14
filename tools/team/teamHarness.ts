@@ -40,6 +40,8 @@ export type Trace = {
   crossTenant: number;
   calls: number[];
   degraded: number;
+  attempted: number;
+  replaced: number;
   isolation?: Record<string, boolean>;
   bothClaimed?: boolean;
   conflict?: boolean;
@@ -133,13 +135,19 @@ function startPeer(config: PeerConfig) {
       name: "work" | "sync" | "announce" | "done",
       args = {},
       index = 0,
-      allowError = false,
     ) {
       send({ index, name, arguments: args });
       const { result } = await receive(resultFrame);
-      if (!allowError && result.isError)
-        throw new Error(`Team peer tool failed: ${name}`);
+      if (result.isError) throw new Error(`Team peer tool failed: ${name}`);
       return result.content.map(({ text }) => text).join("\n");
+    },
+    async syncAll() {
+      send("sync-all");
+      const results = await receive(z.array(toolResult).length(config.count));
+      return results.map((result) => {
+        if (result.isError) throw new Error("Overload sync failed");
+        return result.content.map(({ text }) => text).join("\n");
+      });
     },
     async finish() {
       send("finish");
@@ -150,11 +158,13 @@ function startPeer(config: PeerConfig) {
     async close() {
       clearTimeout(deadline);
       child.stdin.end();
-      const kill = setTimeout(() => child.kill(), 3_000);
+      const kill = setTimeout(() => child.kill(), 10_000);
       await closed;
       clearTimeout(kill);
       if (completed && child.exitCode !== 0)
-        throw new Error("Team peer exited unsuccessfully");
+        throw new Error(
+          `Team peer ${config.side} exited unsuccessfully (${child.exitCode ?? child.signalCode})`,
+        );
     },
   };
 }
@@ -394,6 +404,7 @@ async function drive(
   fixture: Fixture,
   secret: string,
   monitor: Monitor,
+  disconnectHub: () => void,
 ): Promise<Trace> {
   const generation = randomInt(2, 65535);
   const configs = pair.map((client, side) => ({
@@ -448,6 +459,9 @@ async function drive(
       ),
     };
   } finally {
+    // A detached daemon may pool HTTP sockets beyond relay EOF. OpenSSH
+    // waits for forwarded connections even after its command has exited.
+    disconnectHub();
     await Promise.all([first.close(), second?.close()]);
   }
 }
@@ -494,7 +508,9 @@ export async function runTeam(
         scenario === "load",
       );
       const origin = await hub.listen({ host: "127.0.0.1", port: 0 });
-      return await drive(pair, scenario, origin, fixture, secret, monitor);
+      return await drive(pair, scenario, origin, fixture, secret, monitor, () =>
+        hub.server.closeAllConnections(),
+      );
     } finally {
       await hub.close();
       resetContext();

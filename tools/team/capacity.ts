@@ -1,6 +1,7 @@
-import { JoinResponse, SyncRequest } from "@shepherd/shared";
+import { JoinRequest, JoinResponse, SyncRequest } from "@shepherd/shared";
 
 import { setTimeout as delay } from "node:timers/promises";
+import { overloadHuman } from "./peer.js";
 import type { Peer } from "./teamHarness.js";
 
 const sessionBody = SyncRequest.pick({ sessionId: true });
@@ -12,6 +13,15 @@ export class Monitor {
   readonly sessions = new Set<string>();
   private live = new Map<string, { side: number; last: number }>();
   private late = new Set<string>();
+  private original?: Set<string>;
+  private changes = 0;
+  private admitted = new Set<string>();
+  beginWindow() {
+    this.original = new Set(this.live.keys());
+  }
+  joined(index: number) {
+    return this.admitted.has(overloadHuman(index));
+  }
   throttled = 0;
   crossTenant = 0;
   constructor(
@@ -38,6 +48,9 @@ export class Monitor {
     }
     if (route === "/join" && typeof payload === "string") {
       const { sessionId } = JoinResponse.parse(JSON.parse(payload));
+      if (this.original) this.changes++;
+      const join = JoinRequest.safeParse(body);
+      if (join.success) this.admitted.add(join.data.human);
       this.sessions.add(sessionId);
       this.live.set(sessionId, { side, last: performance.now() });
       return;
@@ -51,7 +64,10 @@ export class Monitor {
       return;
     }
     this.checkGap(id, entry.last);
-    if (route === "/leave") this.live.delete(id);
+    if (route === "/leave") {
+      if (this.original?.has(id)) this.changes++;
+      this.live.delete(id);
+    }
     // Round-robin sync also touches presence. At capacity it must not mask
     // missing background heartbeats for an entire session.
     else if (!this.requireBeats || route === "/heartbeat")
@@ -73,8 +89,34 @@ export class Monitor {
       lost: 0,
       calls: [0, 0],
       degraded: 0,
+      replaced: this.changes,
+      attempted: 0,
     };
   }
+}
+
+/** Only an explicit capacity rejection qualifies. A failed heartbeat is insufficient. */
+export function overloadStatus(text: string) {
+  if (
+    text ===
+    "Shepherd capacity exceeded - coordination degraded. Try again later."
+  )
+    return "denied";
+  if (
+    text.startsWith(
+      "Shepherd coordination session not ready (capacity exceeded, coordination degraded)",
+    )
+  )
+    return "join-denied";
+  if (
+    text.startsWith("You are ") &&
+    text.includes("ACTIVE CLAIMS: none") &&
+    !text.includes("degraded")
+  )
+    return "healthy";
+  if (text.includes("presence update failed"))
+    throw new Error("Overload produced an ambiguous presence failure");
+  throw new Error("Unexpected overload status");
 }
 
 /** One call every three seconds per teammate after a full heartbeat interval. */
@@ -84,18 +126,21 @@ export async function exercise(
 ) {
   if (!second) {
     let degraded = 0;
-    let healthy = 0;
-    for (let i = 0; i < 64; i++) {
-      const text = await first.call("sync", {}, i, true);
-      if (text.includes("coordination degraded")) degraded++;
-      else if (text.includes("ACTIVE CLAIMS: none")) healthy++;
-      else throw new Error("Unexpected overload status");
+    let attempted = 0;
+    const responses = await first.syncAll();
+    for (const [i, response] of responses.entries()) {
+      const status = overloadStatus(response);
+      // A denied join never reaches the hub when the local budget is empty.
+      // Every other relay needs a successful hub join under its own label.
+      if (status === "join-denied" || monitor.joined(i)) attempted++;
+      if (status !== "healthy") degraded++;
     }
-    return { degraded, calls: [healthy + degraded, 0] };
+    return { degraded, attempted, calls: [responses.length, 0] };
   }
   await delay(60000);
   if (monitor.metrics().sessionsPerHost.some((count) => count !== 32))
     throw new Error("Not all sessions joined");
+  monitor.beginWindow();
   const body = "Release capacity broadcast";
   if (!(await first.call("announce", { body })).includes("Announcement sent"))
     throw new Error("Broadcast failed");
