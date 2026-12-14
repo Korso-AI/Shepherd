@@ -59,6 +59,19 @@ async function download(name: string, limit: number) {
   return Buffer.concat(chunks);
 }
 
+// Both 0.1.0 Linux executables import GLIBC_2.39 symbols.
+export function requireGlibc(value: unknown) {
+  const match = typeof value === "string" && /^(\d+)\.(\d+)/.exec(value);
+  if (
+    match &&
+    (Number(match[1]) > 2 || (Number(match[1]) === 2 && Number(match[2]) >= 39))
+  )
+    return;
+  throw new Error(
+    "Native Shepherd 0.1.0 needs glibc 2.39 or newer on Linux. Keep the npm launcher.",
+  );
+}
+
 /** Only an explicit install command downloads a binary or edits client settings. */
 export async function installNative(args: string[]) {
   const restore =
@@ -75,6 +88,12 @@ export async function installNative(args: string[]) {
       "No existing Shepherd clients found. Configure a hub and token first.",
     );
   const target = releaseTarget(process.platform + "-" + process.arch);
+  if (process.platform === "linux") {
+    const report = process.report.getReport() as {
+      header?: { glibcVersionRuntime?: string };
+    };
+    requireGlibc(report.header?.glibcVersionRuntime);
+  }
   const name = `shepherd-${version}-${target}${process.platform === "win32" ? ".exe" : ""}`;
   const manifest = JSON.parse(
     (await download(name + ".manifest.json", 4096)).toString("utf8"),

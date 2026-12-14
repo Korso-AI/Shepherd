@@ -17,6 +17,8 @@ or you deploy one first: see
 ## Native pilot
 
 For a machine that already runs Shepherd, run the following once per user.
+On Linux, native 0.1.0 requires glibc 2.39 or newer. Keep the npm launcher on
+other Linux systems.
 
 ```sh
 npx -y @korso/shepherd@0.12.0 install

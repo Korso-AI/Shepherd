@@ -2,10 +2,22 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installNative, configuredClients } from "../src/installNative.js";
+import {
+  installNative,
+  configuredClients,
+  requireGlibc,
+} from "../src/installNative.js";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("checks the native Linux build's minimum runtime", () => {
+  for (const version of [undefined, "musl", "2.9", "2.38"])
+    expect(() => requireGlibc(version)).toThrow(/2.39/);
+  for (const version of ["2.39", "2.41", "2.100", "3.0"])
+    expect(() => requireGlibc(version)).not.toThrow();
 });
 
 it("only migrates clients that have Shepherd configured", async () => {
@@ -48,6 +60,9 @@ it("rejects unknown options and paths before downloading", async () => {
 });
 
 it("stops on a missing asset or a forged release", async () => {
+  vi.spyOn(process.report, "getReport").mockReturnValue({
+    header: { glibcVersionRuntime: "2.39" },
+  });
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(new Response("missing", { status: 404 }))
