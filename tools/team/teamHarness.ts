@@ -1,14 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { Monitor, exercise } from "./capacity.js";
+import { randomInt, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   CreateWorkspaceResponse,
   InviteResponse,
-  JoinResponse,
   MintTokenResponse,
   RedeemInviteResponse,
 } from "@shepherd/shared";
@@ -22,9 +20,9 @@ import {
   runTestMigrations,
 } from "../../packages/hub/test/setup.js";
 import {
-  fixtureEnvironment,
   readFrame,
   toolResult,
+  type PeerTrace,
   type PeerConfig,
 } from "./peer.js";
 
@@ -34,11 +32,20 @@ export type Client = PeerConfig["client"];
 export type Scenario = PeerConfig["scenario"];
 /** Observations and normalized MCP traffic from a team scenario. */
 export type Trace = {
-  bothClaimed: boolean;
-  conflict: boolean;
-  releaseVisible: boolean;
-  commitVisible: boolean;
-  announcementVisible: boolean;
+  scenario: Scenario;
+  sessionsPerHost: number[];
+  throttled: number;
+  stale: number;
+  lost: number;
+  crossTenant: number;
+  calls: number[];
+  degraded: number;
+  isolation?: Record<string, boolean>;
+  bothClaimed?: boolean;
+  conflict?: boolean;
+  releaseVisible?: boolean;
+  commitVisible?: boolean;
+  announcementVisible?: boolean;
   secretLeaks: string[];
   transcripts: [unknown[], unknown[]];
 };
@@ -57,9 +64,39 @@ const transcriptFrame = z.object({
 });
 
 function startPeer(config: PeerConfig) {
-  const child = spawn(process.execPath, ["--import", "tsx", peerEntry], {
-    stdio: ["pipe", "pipe", "ignore"],
-  });
+  // Set SHEPHERD_TEST_PEER_B to a trusted SSH alias on a second isolated
+  // host with the same built revision at ~/shepherd and Node 22 on PATH.
+  // Only the disposable loopback hub traverses the reverse tunnel.
+  const host =
+    config.side === 1
+      ? z
+          .string()
+          .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/)
+          .optional()
+          .parse(process.env.SHEPHERD_TEST_PEER_B)
+      : undefined;
+  const port = new URL(config.origin).port;
+  const child = spawn(
+    host ? "ssh" : process.execPath,
+    host
+      ? [
+          "-T",
+          "-o",
+          "BatchMode=yes",
+          "-o",
+          "StrictHostKeyChecking=yes",
+          "-o",
+          "ExitOnForwardFailure=yes",
+          "-R",
+          `127.0.0.1:${port}:127.0.0.1:${port}`,
+          host,
+          "cd shepherd && node --import tsx tools/team/peer.ts",
+        ]
+      : ["--import", "tsx", peerEntry],
+    {
+      stdio: ["pipe", "pipe", "ignore"],
+    },
+  );
   const closed = new Promise<void>((onClose) =>
     child.once("close", () => onClose()),
   );
@@ -72,26 +109,43 @@ function startPeer(config: PeerConfig) {
     child.stdin.write(JSON.stringify(frame) + "\n");
   }
   async function receive<T>(schema: z.ZodType<T>): Promise<T> {
-    const frame = schema.safeParse(await readFrame(lines, "Team peer"));
+    const frame = schema.safeParse(await readFrame(lines, "Team peer", 45_000));
     if (!frame.success)
       throw new Error("Team peer failed or returned an unexpected frame");
     return frame.data;
   }
-  const deadline = setTimeout(() => child.stdin.end(), 38_000);
+  const deadline = setTimeout(() => child.stdin.end(), 900_000);
+  let completed = false;
   send(config);
   return {
+    async prepared() {
+      await receive(z.object({ prepared: z.literal(true) }));
+    },
     async ready() {
+      if (config.scenario === "load") send("start");
       await receive(readyFrame);
     },
-    async call(name: "work" | "sync" | "announce" | "done", args = {}) {
-      send({ name, arguments: args });
+    async commit() {
+      send("commit");
+      await receive(readyFrame);
+    },
+    async call(
+      name: "work" | "sync" | "announce" | "done",
+      args = {},
+      index = 0,
+      allowError = false,
+    ) {
+      send({ index, name, arguments: args });
       const { result } = await receive(resultFrame);
-      if (result.isError) throw new Error(`Team peer tool failed: ${name}`);
+      if (!allowError && result.isError)
+        throw new Error(`Team peer tool failed: ${name}`);
       return result.content.map(({ text }) => text).join("\n");
     },
     async finish() {
       send("finish");
-      return receive(transcriptFrame);
+      const result = await receive(transcriptFrame);
+      completed = true;
+      return result;
     },
     async close() {
       clearTimeout(deadline);
@@ -99,64 +153,10 @@ function startPeer(config: PeerConfig) {
       const kill = setTimeout(() => child.kill(), 3_000);
       await closed;
       clearTimeout(kill);
-      if (child.exitCode !== 0)
+      if (completed && child.exitCode !== 0)
         throw new Error("Team peer exited unsuccessfully");
     },
   };
-}
-
-function git(path: string, ...args: string[]) {
-  execFileSync("git", ["-C", path, ...args], {
-    stdio: "pipe",
-    env: fixtureEnvironment(path),
-  });
-}
-
-async function createClones(root: string, workspace: string) {
-  const seed = join(root, "seed");
-  await mkdir(join(seed, "src"), { recursive: true });
-  git(seed, "init", "-b", "main");
-  await writeFile(
-    join(seed, ".shepherd"),
-    JSON.stringify({ workspace }) + "\n",
-  );
-  await writeFile(join(seed, file), "Initial version\n");
-  commit(seed, "Initial commit");
-  const first = join(root, "clone a");
-  const second = join(root, "clone b");
-  for (const [clone, branch] of [
-    [first, "agent-a"],
-    [second, "agent-b"],
-  ]) {
-    git(root, "clone", "--no-local", seed, clone);
-    git(
-      clone,
-      "remote",
-      "set-url",
-      "origin",
-      "https://example.invalid/reference/team.git",
-    );
-    git(clone, "checkout", "-b", branch);
-  }
-  return [first, second] as const;
-}
-
-function commit(clone: string, subject: string) {
-  git(clone, "add", "--force", ".");
-  git(
-    clone,
-    "-c",
-    "user.name=Reference Agent",
-    "-c",
-    "user.email=agent@example.invalid",
-    "-c",
-    "commit.gpgsign=false",
-    "-c",
-    "core.hooksPath=.",
-    "commit",
-    "-m",
-    subject,
-  );
 }
 
 async function seedTeam(hub: ReturnType<typeof buildServer>, secret: string) {
@@ -202,12 +202,29 @@ async function seedTeam(hub: ReturnType<typeof buildServer>, secret: string) {
   const tokenRoute = `/workspaces/${team.id}/tokens`;
   const first = await post(alice, tokenRoute, MintTokenResponse);
   const second = await post(bob, tokenRoute, MintTokenResponse);
-  return { team, isolated, invite, first, second };
+  return {
+    team,
+    accounts: [alice, bob],
+    isolated,
+    invite,
+    first,
+    second,
+    async revoke() {
+      const response = await hub.inject({
+        method: "DELETE",
+        url: `${tokenRoute}/${first.id}`,
+        headers: { "x-account-id": alice, "x-internal-token": secret },
+      });
+      if (response.statusCode !== 200)
+        throw new Error("Could not revoke test token");
+    },
+  };
 }
 
-type Peer = ReturnType<typeof startPeer>;
+/** Driver for one independently provisioned teammate. */
+export type Peer = ReturnType<typeof startPeer>;
 
-async function observeOverlap(first: Peer, second: Peer, firstClone: string) {
+async function observeOverlap(first: Peer, second: Peer) {
   const pathGlobs = ["src/**"];
   const firstWork = await first.call("work", {
     intent: firstIntent,
@@ -229,8 +246,7 @@ async function observeOverlap(first: Peer, second: Peer, firstClone: string) {
     secondWork.includes("CONFLICTS (files overlapping with your claim):") &&
     secondWork.includes(firstIntent);
 
-  await writeFile(join(firstClone, file), "Committed by peer A\n");
-  commit(firstClone, commitSubject);
+  await first.commit();
   await first.call("sync");
   const announced = await first.call("announce", { body: message });
   if (!announced.includes("Announcement sent"))
@@ -254,6 +270,61 @@ async function observeOverlap(first: Peer, second: Peer, firstClone: string) {
       before.includes(commitSubject) &&
       before.includes(file),
     announcementVisible: before.includes(message) && !after.includes(message),
+  };
+}
+
+async function isolation(
+  first: Peer,
+  second: Peer,
+  config: PeerConfig,
+  wrong: string,
+  revoke: () => Promise<void>,
+) {
+  const intent = "Short claim for expiry";
+  const claim = await first.call("work", {
+    intent,
+    pathGlobs: ["src/**"],
+    ttlSeconds: 30,
+  });
+  const visible = (await second.call("sync")).includes(intent);
+  // New relays sharing Alice's daemon must neither inherit a valid workspace
+  // nor release the long-lived sibling's work on EOF.
+  const churn = [];
+  for (const workspace of [wrong, config.workspace, config.workspace]) {
+    const sibling = startPeer({ ...config, workspace });
+    try {
+      await sibling.ready();
+      const text = await sibling.call("sync");
+      const trace = await sibling.finish();
+      churn.push(
+        !trace.secretLeaks.length &&
+          (workspace === wrong
+            ? text.includes("different workspace") && !text.includes(intent)
+            : text.includes(intent)),
+      );
+    } finally {
+      await sibling.close();
+    }
+  }
+  const survived = (await second.call("sync")).includes(intent);
+  await delay(31000);
+  const expired = await second.call("sync");
+  await revoke();
+  const denied = await first.call("sync");
+  const retry = await first.call("sync");
+  const healthy = await second.call("sync");
+  return {
+    wrongWorkspace: churn[0]!,
+    churn: churn.slice(1).every(Boolean) && survived,
+    expiry:
+      claim.includes("Work claimed") &&
+      visible &&
+      expired.includes("ACTIVE CLAIMS: none") &&
+      !expired.includes(intent),
+    revoked:
+      /session rejected|rejected the team token/.test(denied) &&
+      retry.includes("rejected the team token") &&
+      healthy.includes("ACTIVE CLAIMS: none"),
   };
 }
 
@@ -284,6 +355,102 @@ function sanitize(
   return z.array(z.unknown()).parse(JSON.parse(clean));
 }
 
+type Fixture = Awaited<ReturnType<typeof seedTeam>>;
+function collectTranscripts(
+  firstTrace: PeerTrace,
+  secondTrace: PeerTrace,
+  origin: string,
+  fixture: Fixture,
+  secret: string,
+  monitor: Monitor,
+): Pick<Trace, "transcripts" | "secretLeaks"> {
+  const replacements = new Map([
+    [origin, "<hub-origin>"],
+    [secret, "<secret:bff>"],
+    [fixture.invite.code, "<secret:invite>"],
+    [fixture.first.token, "<secret:peer-a>"],
+    [fixture.second.token, "<secret:peer-b>"],
+  ]);
+  for (const [index, session] of [...monitor.sessions].entries()) {
+    replacements.set(session, `<secret:session-${index + 1}>`);
+  }
+  const leaks = new Set([
+    ...firstTrace.secretLeaks,
+    ...secondTrace.secretLeaks,
+  ]);
+  return {
+    transcripts: [
+      sanitize(firstTrace.transcript, replacements, leaks),
+      sanitize(secondTrace.transcript, replacements, leaks),
+    ],
+    secretLeaks: [...leaks],
+  };
+}
+
+async function drive(
+  pair: [Client, Client],
+  scenario: Scenario,
+  origin: string,
+  fixture: Fixture,
+  secret: string,
+  monitor: Monitor,
+): Promise<Trace> {
+  const generation = randomInt(2, 65535);
+  const configs = pair.map((client, side) => ({
+    client,
+    scenario,
+    side,
+    generation: generation + side,
+    workspace: fixture.team.slug,
+    origin,
+    credential: side ? fixture.second.token : fixture.first.token,
+    human: side ? "Reference Bob" : "Reference Alice",
+    count: scenario === "load" ? 32 : scenario === "overload" ? 64 : 1,
+  }));
+  const first = startPeer(configs[0]!);
+  let second: Peer | undefined;
+  try {
+    second = scenario === "overload" ? undefined : startPeer(configs[1]!);
+    if (scenario === "load")
+      await Promise.all([first.prepared(), second?.prepared()]);
+    await Promise.all([first.ready(), second?.ready()]);
+    const observations =
+      scenario === "load" || scenario === "overload"
+        ? await exercise([first, second], monitor)
+        : await observeOverlap(first, second!);
+    const isolated =
+      scenario === "isolation"
+        ? await isolation(
+            first,
+            second!,
+            configs[0]!,
+            fixture.isolated.slug,
+            fixture.revoke,
+          )
+        : undefined;
+    const metrics = monitor.metrics();
+    const [firstTrace, secondTrace] = await Promise.all([
+      first.finish(),
+      second?.finish() ?? { transcript: [], secretLeaks: [] },
+    ]);
+    return {
+      scenario,
+      ...metrics,
+      ...observations,
+      ...(isolated ? { isolation: isolated } : {}),
+      ...collectTranscripts(
+        firstTrace,
+        secondTrace,
+        origin,
+        fixture,
+        secret,
+        monitor,
+      ),
+    };
+  } finally {
+    await Promise.all([first.close(), second?.close()]);
+  }
+}
 /** Run two independent MCP processes against one disposable restricted hub. */
 export async function runTeam(
   pair: [Client, Client],
@@ -291,12 +458,11 @@ export async function runTeam(
 ): Promise<Trace> {
   if (!process.env.TEST_DATABASE_URL)
     throw new Error("A disposable TEST_DATABASE_URL is required");
-  if (scenario !== "overlap")
-    throw new Error("Only the overlap baseline is implemented");
+
   const owner = createTestPool();
-  const root = await mkdtemp(join(tmpdir(), "shepherd team "));
+
   const secret = randomUUID();
-  const sessions = new Set<string>();
+
   try {
     await runTestMigrations(owner);
     const pool = createAppPool();
@@ -307,74 +473,28 @@ export async function runTeam(
     initContext({ pool, config });
     const hub = buildServer();
     hub.log.level = "silent";
-    hub.addHook("onSend", async (request, _reply, payload) => {
-      if (request.routeOptions.url === "/join" && typeof payload === "string") {
-        const parsed = JoinResponse.safeParse(JSON.parse(payload));
-        if (parsed.success) sessions.add(parsed.data.sessionId);
-      }
+    let monitor: Monitor;
+    hub.addHook("onSend", async (request, reply, payload) => {
+      if (request.headers.authorization)
+        monitor.observe(
+          request.routeOptions.url,
+          request.body,
+          reply.statusCode,
+          payload,
+          request.tenant,
+        );
       return payload;
     });
     try {
       const fixture = await seedTeam(hub, secret);
-      const [firstClone, secondClone] = await createClones(
-        root,
-        fixture.team.slug,
+
+      monitor = new Monitor(
+        config.STALE_AFTER_SECONDS,
+        fixture,
+        scenario === "load",
       );
-      const firstHome = join(root, "home a");
-      const secondHome = join(root, "home b");
-      await Promise.all([mkdir(firstHome), mkdir(secondHome)]);
       const origin = await hub.listen({ host: "127.0.0.1", port: 0 });
-      const first = startPeer({
-        client: pair[0],
-        scenario,
-        home: firstHome,
-        clone: firstClone,
-        origin,
-        credential: fixture.first.token,
-        human: "Reference Alice",
-      });
-      const second = startPeer({
-        client: pair[1],
-        scenario,
-        home: secondHome,
-        clone: secondClone,
-        origin,
-        credential: fixture.second.token,
-        human: "Reference Bob",
-      });
-      try {
-        await Promise.all([first.ready(), second.ready()]);
-        const observations = await observeOverlap(first, second, firstClone);
-        const [firstTrace, secondTrace] = await Promise.all([
-          first.finish(),
-          second.finish(),
-        ]);
-        const replacements = new Map([
-          [root, "<local-root>"],
-          [origin, "<hub-origin>"],
-          [secret, "<secret:bff>"],
-          [fixture.invite.code, "<secret:invite>"],
-          [fixture.first.token, "<secret:peer-a>"],
-          [fixture.second.token, "<secret:peer-b>"],
-        ]);
-        for (const [index, session] of [...sessions].entries()) {
-          replacements.set(session, `<secret:session-${index + 1}>`);
-        }
-        const leaks = new Set([
-          ...firstTrace.secretLeaks,
-          ...secondTrace.secretLeaks,
-        ]);
-        return {
-          ...observations,
-          transcripts: [
-            sanitize(firstTrace.transcript, replacements, leaks),
-            sanitize(secondTrace.transcript, replacements, leaks),
-          ],
-          secretLeaks: [...leaks],
-        };
-      } finally {
-        await Promise.all([first.close(), second.close()]);
-      }
+      return await drive(pair, scenario, origin, fixture, secret, monitor);
     } finally {
       await hub.close();
       resetContext();
@@ -382,6 +502,5 @@ export async function runTeam(
     }
   } finally {
     await owner.end();
-    await rm(root, { recursive: true, force: true });
   }
 }

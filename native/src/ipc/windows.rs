@@ -279,6 +279,25 @@ impl Listener {
         Stream::checked(connected, true)
     }
 }
+/// Redirecting the daemon's standard streams doesn't prevent CreateProcess
+/// from duplicating other inheritable handles. Keep the relay's MCP pipes
+/// private so its parent sees EOF immediately when that relay exits.
+pub fn isolate_stdio() -> io::Result<()> {
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: these borrowed standard handles stay valid for this call.
+        unsafe {
+            if GetFileType(handle) == FILE_TYPE_PIPE {
+                check(SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn detach(command: &mut Command) {
     command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
 }

@@ -141,3 +141,32 @@ fn restart_after_owner_loss_and_stdio_ping() {
     drop(input);
     assert!(relay.wait().unwrap().success());
 }
+
+#[test]
+fn releases_launch_directory() {
+    let repo = tempfile::tempdir().unwrap();
+    let g = generation(9);
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_shepherd"))
+        .arg("mcp")
+        .current_dir(repo.path())
+        .env("SHEPHERD_GENERATION", g.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = wait_for(g, 1);
+    assert!(relay.wait().unwrap().success());
+    assert_eq!(pid, wait_for(g, 0));
+    let mut stdout = relay.stdout.take().unwrap();
+    let (send, eof) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = send.send(stdout.read(&mut [0u8]));
+    });
+    assert_eq!(
+        eof.recv_timeout(Duration::from_secs(2))
+            .expect("idle daemon must release the relay stdout")
+            .unwrap(),
+        0
+    );
+    repo.close().expect("idle daemon must release the worktree");
+}

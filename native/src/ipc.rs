@@ -118,6 +118,9 @@ pub fn connect(generation: u16) -> io::Result<Channel> {
                 if child.is_none() {
                     let mut command = Command::new(std::env::current_exe()?);
                     command
+                        // Windows pins a process's working directory until exit. The
+                        // daemon can outlive the worktree of its first relay.
+                        .current_dir(std::env::temp_dir())
                         .env_remove("TEAM_TOKEN")
                         .arg("daemon")
                         .arg(generation.to_string())
@@ -134,6 +137,8 @@ pub fn connect(generation: u16) -> io::Result<Channel> {
                             command.env_remove(key);
                         }
                     }
+                    #[cfg(windows)]
+                    platform::isolate_stdio()?;
                     platform::detach(&mut command);
                     child = Some(command.spawn()?);
                 }

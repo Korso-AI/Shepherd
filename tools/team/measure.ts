@@ -1,8 +1,9 @@
 import { spawn, execFile } from "node:child_process";
-import { randomUUID, randomInt } from "node:crypto";
+import { createHash, randomUUID, randomInt } from "node:crypto";
 import { createServer } from "node:http";
 import { availableParallelism, release, tmpdir } from "node:os";
 import {
+  readFile,
   chmod,
   copyFile,
   mkdir,
@@ -445,6 +446,12 @@ async function main() {
     const cases: Awaited<ReturnType<typeof measureSize>>[] = [];
     const evidence = {
       kind,
+      // Tie memory evidence to the exact executable tested, even across rebuilds.
+      executableSha256: launcher.nativePath
+        ? createHash("sha256")
+            .update(await readFile(launcher.nativePath))
+            .digest("hex")
+        : undefined,
       quick,
       os: process.platform,
       osRelease: release(),
@@ -472,6 +479,19 @@ async function main() {
         count,
       );
       cases.push(measurement);
+      // Keep collecting the entire matrix on a miss, but fail the release gate.
+      if (
+        kind === "native" &&
+        windows &&
+        !quick &&
+        count === 32 &&
+        measurement.medianMiB >= 100
+      ) {
+        console.error(
+          "Windows median private memory at 32 agents reached or exceeded 100 MiB",
+        );
+        process.exitCode = 1;
+      }
       await writeFile(file, JSON.stringify(evidence, null, 2) + "\n");
       console.log(
         `${count} agent(s)  median ${measurement.medianMiB.toFixed(2)} MiB  peak ${measurement.peakMiB.toFixed(2)} MiB`,

@@ -1,5 +1,6 @@
 // After npm run build -w @korso/shepherd, run from the repository root.
 import { spawn } from "node:child_process";
+import process from "node:process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";

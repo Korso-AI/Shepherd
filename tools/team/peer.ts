@@ -1,5 +1,11 @@
+import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  execFileSync,
+  spawn,
+  type ChildProcessWithoutNullStreams,
+} from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolve, dirname, join } from "node:path";
@@ -8,10 +14,15 @@ import { z } from "zod";
 
 const configSchema = z.object({
   client: z.enum(["legacy", "native"]),
-  scenario: z.enum(["overlap", "isolation", "mixed", "load"]),
-  home: z.string().min(1),
-  clone: z.string().min(1),
-  origin: z.string().url(),
+  scenario: z.enum(["overlap", "isolation", "mixed", "load", "overload"]),
+  workspace: z.string().min(1),
+  side: z.number().int().min(0).max(1),
+  generation: z.number().int().positive().max(65535),
+  count: z.number().int().positive().max(64),
+  origin: z
+    .string()
+    .url()
+    .regex(/^http:\/\/127\.0\.0\.1:\d+$/),
   credential: z.string().min(1),
   human: z.string().min(1),
 });
@@ -23,6 +34,7 @@ export type PeerConfig = z.infer<typeof configSchema>;
 export type PeerTrace = { transcript: unknown[]; secretLeaks: string[] };
 
 const toolCommand = z.object({
+  index: z.number().int().nonnegative(),
   name: z.enum(["work", "sync", "announce", "done"]),
   arguments: z.record(z.unknown()),
 });
@@ -70,9 +82,11 @@ export function fixtureEnvironment(home: string): NodeJS.ProcessEnv {
   };
 }
 
-function privateEnvironment(config: PeerConfig): NodeJS.ProcessEnv {
+type Local = PeerConfig & { home: string; clone: string };
+function privateEnvironment(config: Local): NodeJS.ProcessEnv {
   return {
     ...fixtureEnvironment(config.home),
+    SHEPHERD_GENERATION: String(config.generation),
     HUB_URL: config.origin,
     SHEPHERD_TOKEN: config.credential,
     SHEPHERD_INBOX_DIR: join(config.home, "inbox"),
@@ -87,9 +101,10 @@ function privateEnvironment(config: PeerConfig): NodeJS.ProcessEnv {
 export async function readFrame(
   lines: AsyncIterator<string>,
   source: string,
+  timeoutMs = 15000,
 ): Promise<unknown> {
   const timeout = new AbortController();
-  const expired = delay(15_000, undefined, { signal: timeout.signal }).then(
+  const expired = delay(timeoutMs, undefined, { signal: timeout.signal }).then(
     () => {
       throw new Error(`${source} timed out waiting for its next frame`);
     },
@@ -147,7 +162,7 @@ const claimLine = /^Work claimed \(workItemId: ([\da-f-]{36})\)/i;
 
 /** Replace capabilities before any MCP-derived data crosses the peer's stdout. */
 export function frameRedactor(
-  config: Pick<PeerConfig, "credential" | "origin" | "home" | "clone">,
+  config: Pick<Local, "credential" | "origin" | "home" | "clone">,
 ) {
   const leaks = new Set<string>();
   const claims = new Map<string, string>();
@@ -202,16 +217,71 @@ function writeFrame(frame: unknown): void {
   process.stdout.write(JSON.stringify(frame) + "\n");
 }
 
-async function drivePeer(
-  config: PeerConfig,
-  commands: AsyncIterator<string>,
-): Promise<PeerTrace> {
-  if (config.client !== "legacy")
-    throw new Error("Native peer launch is not implemented");
-  const child = spawn(process.execPath, [legacy], {
-    cwd: config.clone,
-    env: privateEnvironment(config),
+function git(path: string, ...args: string[]) {
+  execFileSync("git", ["-C", path, ...args], {
+    stdio: "pipe",
+    env: fixtureEnvironment(path),
   });
+}
+
+async function createClone(root: string, workspace: string, side: number) {
+  const seed = join(root, "seed");
+  await mkdir(join(seed, "src"), { recursive: true });
+  git(seed, "init", "-b", "main");
+  await writeFile(
+    join(seed, ".shepherd"),
+    JSON.stringify({ workspace }) + "\n",
+  );
+  await writeFile(join(seed, file), "Initial version\n");
+  commit(seed, "Initial commit");
+  const clone = join(root, "team clone");
+  const branch = side ? "agent-b" : "agent-a";
+  git(root, "clone", "--no-local", seed, clone);
+  git(
+    clone,
+    "remote",
+    "set-url",
+    "origin",
+    "https://example.invalid/reference/team.git",
+  );
+  git(clone, "checkout", "-b", branch);
+  return clone;
+}
+
+function commit(clone: string, subject: string) {
+  git(clone, "add", "--force", ".");
+  git(
+    clone,
+    "-c",
+    "user.name=Reference Agent",
+    "-c",
+    "user.email=agent@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=.",
+    "commit",
+    "-m",
+    subject,
+  );
+}
+
+function launch(config: Local, transcript: unknown[]) {
+  const native =
+    process.env.SHEPHERD_NATIVE_BIN ??
+    resolve(
+      here,
+      "../../native/target/release",
+      process.platform === "win32" ? "shepherd.exe" : "shepherd",
+    );
+  const child = spawn(
+    config.client === "native" ? native : process.execPath,
+    config.client === "native" ? ["mcp"] : [legacy],
+    {
+      cwd: config.clone,
+      env: privateEnvironment(config),
+    },
+  );
   const closed = new Promise<void>((resolveClose) =>
     child.once("close", () => resolveClose()),
   );
@@ -219,26 +289,69 @@ async function drivePeer(
   child.stdin.on("error", () => child.stdout.destroy());
   // The MCP client's diagnostics may contain local paths or opaque values.
   child.stderr.resume();
-  const transcript: unknown[] = [];
-  const redact = frameRedactor(config);
-  const mcp = mcpConnection(child, transcript);
-  try {
-    const initialized = await mcp.request("initialize", {
-      protocolVersion: "2025-03-26",
-      capabilities: {},
-      clientInfo: { name: "team-reference", version: "1.0.0" },
-    });
-    const identity = z.object({
-      serverInfo: z.object({ version: z.literal("0.11.4") }),
-    });
-    if (!identity.safeParse(initialized).success)
-      throw new Error("Expected legacy MCP version 0.11.4");
-    mcp.notify("notifications/initialized");
-    await mcp.request("tools/list");
-    writeFrame({ ready: true });
 
+  const mcp = mcpConnection(child, transcript);
+  return {
+    mcp,
+    async close() {
+      child.stdin.end();
+      const kill = setTimeout(() => child.kill(), 2_000);
+      await closed;
+      clearTimeout(kill);
+    },
+  };
+}
+async function initialize(
+  { mcp }: ReturnType<typeof launch>,
+  client: PeerConfig["client"],
+) {
+  const initialized = await mcp.request("initialize", {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo: { name: "team-reference", version: "1.0.0" },
+  });
+  const identity = z.object({
+    serverInfo: z.object({
+      version: client === "legacy" ? z.literal("0.11.4") : z.string().min(1),
+    }),
+  });
+  if (!identity.safeParse(initialized).success)
+    throw new Error("Unexpected MCP version");
+  mcp.notify("notifications/initialized");
+  await mcp.request("tools/list");
+}
+const file = "src/reference.txt";
+async function drivePeer(
+  config: PeerConfig,
+  commands: AsyncIterator<string>,
+): Promise<PeerTrace> {
+  const home = await mkdtemp(join(tmpdir(), "shepherd-peer-"));
+  const peers: ReturnType<typeof launch>[] = [];
+  try {
+    const clone = await createClone(home, config.workspace, config.side);
+    // A slow remote checkout must not serialize the two cold starts.
+    if (config.scenario === "load") {
+      writeFrame({ prepared: true });
+      if ((await readFrame(commands, "Launch barrier", 45000)) !== "start")
+        throw new Error("Missing launch barrier");
+    }
+    const local = { ...config, home, clone };
+    const transcript: unknown[] = [];
+    const redact = frameRedactor(local);
+    for (let i = 0; i < config.count; i++)
+      peers.push(launch(local, transcript));
+    await Promise.all(peers.map((peer) => initialize(peer, config.client)));
+    writeFrame({ ready: true });
     while (true) {
-      const frame = await readFrame(commands, "Scenario driver");
+      const item = await commands.next();
+      if (item.done) throw new Error("driver closed");
+      const frame: unknown = JSON.parse(item.value);
+      if (frame === "commit") {
+        await writeFile(join(clone, file), "Committed by peer A\n");
+        commit(clone, "Implement reference file change");
+        writeFrame({ ready: true });
+        continue;
+      }
       if (frame === "finish") {
         const clean = z.array(z.unknown()).parse(redact.scrub(transcript));
         return { transcript: clean, secretLeaks: redact.issues() };
@@ -246,11 +359,13 @@ async function drivePeer(
       const command = toolCommand.safeParse(frame);
       if (!command.success)
         throw new Error("Scenario driver sent an invalid tool command");
-      const args = command.data.arguments;
+      const { index, ...params } = command.data;
+      const { mcp } = peers[index]!;
+      const args = params.arguments;
       if (command.data.name === "done")
         args.workItemId = redact.claimId(args.workItemId);
       const result = toolResult.safeParse(
-        await mcp.request("tools/call", command.data),
+        await mcp.request("tools/call", params),
       );
       if (!result.success)
         throw new Error("MCP client sent an invalid tool result");
@@ -260,13 +375,10 @@ async function drivePeer(
       writeFrame({ result: redact.scrub(result.data) });
     }
   } finally {
-    child.stdin.end();
-    const kill = setTimeout(() => child.kill(), 2_000);
-    await closed;
-    clearTimeout(kill);
+    await Promise.all(peers.map((peer) => peer.close()));
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   }
 }
-
 /** Run the same stdin/stdout scenario driver on a local or remote peer host. */
 export async function runPeer(config: PeerConfig): Promise<PeerTrace> {
   return drivePeer(
