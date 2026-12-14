@@ -234,6 +234,7 @@ it("keeps both npm MCP aliases and the inbox hook", async () => {
     "shepherd-inbox-hook": "dist/inboxHook.js",
   });
   const home = await mkdtemp(join(tmpdir(), "alias-"));
+  const failures: unknown[] = [];
   try {
     for (const alias of ["shepherd", "shepherd-mcp"]) {
       const windows = process.platform === "win32";
@@ -249,11 +250,17 @@ it("keeps both npm MCP aliases and the inbox hook", async () => {
           : { file, args: [] },
       );
     }
-  } finally {
-    // Windows can hold the working directory briefly after the npm shim exits.
-    await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  } catch (error) {
+    failures.push(error);
   }
-});
+  try {
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length)
+    throw new AggregateError(failures, "npm alias check failed");
+}, 90000);
 
 it("recognizes all five release targets and directs unsupported systems to npm", () => {
   for (const target of [

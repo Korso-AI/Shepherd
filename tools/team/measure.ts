@@ -43,6 +43,11 @@ const waveSize = 4;
 const mib = 1024 ** 2;
 const windows = process.platform === "win32";
 
+/** Compare a completed sample with its one-based scheduled tick. */
+export function onSchedule(index: number, elapsedMs: number) {
+  return Math.abs(elapsedMs - index * intervalMs) <= intervalMs;
+}
+
 /** Return the median and peak combined private resident MiB. */
 export function summarize(samples: number[][]): {
   medianMiB: number;
@@ -135,7 +140,13 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
       try {
         await Promise.race([
           closed,
-          delay(4000, undefined, { signal: timeout.signal }),
+          // The published Windows launcher can still be waiting for its
+          // bounded WMIC and PowerShell ancestry probes (10s and 15s).
+          delay(windows ? 30000 : 4000, undefined, {
+            signal: timeout.signal,
+          }).then(() => {
+            throw new Error("MCP launcher did not exit after stdin closed");
+          }),
         ]);
       } finally {
         timeout.abort();
@@ -212,6 +223,7 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
     let initial = await sampler.read(expected);
     let start = performance.now();
     let restarted = false;
+    let missedWindows = 0;
     let cpuMs = 0;
     for (
       let index = 1;
@@ -224,16 +236,27 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
       const sample = await sampler.read(expected);
       // Every baseline sample and CPU delta must cover the same processes.
       // Restart once with the promoted identities, fail on further instability.
-      if (sample.bytes.length !== initial.bytes.length) {
-        if (restarted) throw new Error("Unstable benchmark process tree");
-        restarted = true;
+      const elapsedMs = performance.now() - start;
+      const changed = sample.bytes.length !== initial.bytes.length;
+      const missed = !run.quick && !onSchedule(index, elapsedMs);
+      if (changed || missed) {
+        if (changed && restarted)
+          throw new Error("Unstable benchmark process tree");
+        if (changed) restarted = true;
+        if (missed) {
+          if (++missedWindows > 2)
+            throw new Error("Repeated sampling deadline misses");
+          console.warn(
+            "Missed sample deadline. Restarting the full five-minute window.",
+          );
+        }
         initial = sample;
         start = performance.now();
         samples.length = offsetsMs.length = transientCounts.length = 0;
         index = 0;
         continue;
       }
-      offsetsMs.push(performance.now() - start);
+      offsetsMs.push(elapsedMs);
       samples.push(sample.bytes);
       transientCounts.push(sample.transients);
       cpuMs = sample.cpuMs - initial.cpuMs;
