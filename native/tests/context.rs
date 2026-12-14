@@ -207,10 +207,28 @@ fn stalled_git_omits_report() {
         l.env.insert(k.into(), v.into());
     }
     let cmd = root.join("git");
-    fs::write(&cmd, "#!/bin/sh\nexec /bin/sleep 15\n").unwrap();
+    fs::write(
+        &cmd,
+        r#"#!/bin/sh
+(
+    trap "" PIPE
+    /bin/sleep 3
+    if echo probe 2>/dev/null; then echo open > pending; else echo closed > pending; fi
+    /bin/mv pending result
+) &
+wait
+"#
+        .replace("\r\n", "\n"),
+    )
+    .unwrap();
     fs::set_permissions(cmd, fs::Permissions::from_mode(0o700)).unwrap();
     let ctx = resolve(l).unwrap();
     let start = std::time::Instant::now();
     assert!(git::report(&ctx).is_none());
     assert!(start.elapsed().as_secs() < 8);
+    let result = root.join("result");
+    while !result.exists() && start.elapsed().as_secs() < 8 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(fs::read_to_string(result).unwrap().trim(), "closed");
 }

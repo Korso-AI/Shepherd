@@ -9,8 +9,8 @@ use std::{
     collections::HashSet,
     io::Read,
     path::Path,
-    process::{Command, Stdio},
-    sync::{Condvar, Mutex, mpsc},
+    process::{Child, ChildStdout, Command, Stdio},
+    sync::{Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -72,34 +72,87 @@ fn run(l: &Launch, args: &[&str]) -> Result<Option<String>, ()> {
         cmd.creation_flags(0x08000000);
     }
     let mut child = cmd.spawn().map_err(|_| ())?;
-    let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
-    const LIMIT: u64 = 64 * 1024 * 1024;
-    let start = Instant::now();
-    let reader = thread::Builder::new().spawn(move || {
-        let mut data = Vec::new();
-        if stdout.take(LIMIT + 1).read_to_end(&mut data).is_ok() && data.len() <= LIMIT as usize {
-            let _ = tx.send(data);
-        }
-    });
-    if reader.is_ok()
-        && let Ok(data) = rx.recv_timeout(Duration::from_secs(2))
-    {
-        while start.elapsed() < Duration::from_secs(2) {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    return Ok(status
-                        .success()
-                        .then(|| String::from_utf8_lossy(&data).into_owned()));
-                }
-                Ok(None) => thread::sleep(Duration::from_millis(2)),
-                Err(_) => break,
+    let result = collect(&mut child);
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+// Read on the caller's thread. A descendant may retain the write end after Git
+// exits, so a blocking read_to_end (even on a helper thread) is not bounded.
+fn collect(child: &mut Child) -> Result<Option<String>, ()> {
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let mut stdout = child.stdout.take().unwrap();
+    let mut data = Vec::new();
+    let mut buf = [0; 16384];
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut eof = false;
+    while Instant::now() < deadline {
+        if !eof && readable(&stdout)? {
+            let n = stdout.read(&mut buf).map_err(|_| ())?;
+            if data.len() + n > LIMIT {
+                return Err(());
             }
+            if n > 0 {
+                data.extend_from_slice(&buf[..n]);
+                continue;
+            }
+            eof = true;
+        }
+        if eof && let Some(status) = child.try_wait().map_err(|_| ())? {
+            return Ok(status
+                .success()
+                .then(|| String::from_utf8_lossy(&data).into_owned()));
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    Err(())
+}
+
+#[cfg(unix)]
+fn readable(stdout: &ChildStdout) -> Result<bool, ()> {
+    use std::os::fd::AsRawFd;
+    let mut pollfd = libc::pollfd {
+        fd: stdout.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one live descriptor and one writable pollfd, with no other reader.
+    match unsafe { libc::poll(&mut pollfd, 1, 0) } {
+        0 => Ok(false),
+        1 => Ok(true), // POLLHUP also allows an immediate EOF read.
+        _ => Err(()),
+    }
+}
+
+#[cfg(windows)]
+fn readable(stdout: &ChildStdout) -> Result<bool, ()> {
+    use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_BROKEN_PIPE, GetLastError},
+        System::Pipes::PeekNamedPipe,
+    };
+    let mut available = 0;
+    // SAFETY: the pipe handle stays live and the only output pointer is writable.
+    unsafe {
+        if PeekNamedPipe(
+            stdout.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut available,
+            null_mut(),
+        ) != 0
+        {
+            Ok(available > 0)
+        } else if GetLastError() == ERROR_BROKEN_PIPE {
+            Ok(true) // ChildStdout maps ERROR_BROKEN_PIPE to EOF.
+        } else {
+            Err(())
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    Err(())
 }
 fn read(l: &Launch, args: &[&str]) -> Option<String> {
     run(l, args).ok()??.trim().to_owned().into()
@@ -230,7 +283,7 @@ fn fit(mut r: ChangeReport) -> Option<ChangeReport> {
     let mut bytes = serde_json::to_vec(&r).ok()?.len();
     if bytes > CHANGE_REPORT_MAX_BYTES {
         r.truncated = true;
-        bytes -= 1;
+        bytes = serde_json::to_vec(&r).ok()?.len();
     }
     while bytes > CHANGE_REPORT_MAX_BYTES {
         let last = r.entries.last_mut()?;
@@ -289,4 +342,40 @@ pub fn report(ctx: &Context) -> Option<ChangeReport> {
         entries(&out, &mut r);
     }
     fit(r)
+}
+
+#[test]
+fn already_truncated_dirty_entry_one_byte_over_budget() {
+    let mut report = ChangeReport {
+        branch: "main".into(),
+        head: "abcd".into(),
+        base_branch: "base".into(),
+        truncated: true,
+        entries: vec![ChangeReportEntry {
+            kind: Kind::Uncommitted,
+            sha: None,
+            message: None,
+            paths: vec!["x".repeat(975); 50],
+        }],
+    };
+    let extra = CHANGE_REPORT_MAX_BYTES + 1 - serde_json::to_vec(&report).unwrap().len();
+    for path in &mut report.entries[0].paths[..extra % 50] {
+        path.push('a');
+    }
+    for path in &mut report.entries[0].paths {
+        path.push_str(&"a".repeat(extra / 50));
+    }
+    assert_eq!(
+        serde_json::to_vec(&report).unwrap().len(),
+        CHANGE_REPORT_MAX_BYTES + 1
+    );
+    report.entries.push(ChangeReportEntry {
+        kind: Kind::Committed,
+        sha: Some("a".repeat(40)),
+        message: Some("test".into()),
+        paths: vec!["test".into()],
+    });
+    let trimmed = fit(report).expect("retain dirty entry");
+    assert_eq!(trimmed.entries[0].paths.len(), 25);
+    assert!(serde_json::to_vec(&trimmed).unwrap().len() <= CHANGE_REPORT_MAX_BYTES);
 }
