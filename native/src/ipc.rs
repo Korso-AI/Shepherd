@@ -44,6 +44,12 @@ impl Channel {
             ..*self
         })
     }
+    pub(crate) fn disconnect_server(&self) {
+        #[cfg(unix)]
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        #[cfg(windows)]
+        self.stream.disconnect();
+    }
     pub fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         write_frame(&mut self.stream, bytes)
     }
@@ -107,15 +113,30 @@ pub fn existing(generation: u16) -> io::Result<Channel> {
     handshake(platform::open(generation)?, generation)
 }
 
+// setsid detaches the daemon from the terminal, but the launching relay
+// remains its parent even after startup fails or the handshake times out.
+#[derive(Default)]
+struct Startup(Option<std::process::Child>);
+#[cfg(unix)]
+impl Drop for Startup {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
 pub fn connect(generation: u16) -> io::Result<Channel> {
     let _guard = platform::lock(generation)?;
     let start = Instant::now();
-    let mut child = None;
+    let mut startup = Startup::default();
     loop {
         match platform::open(generation) {
             Ok(stream) => return handshake(stream, generation),
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
-                if child.is_none() {
+                if startup.0.is_none() {
                     let mut command = Command::new(std::env::current_exe()?);
                     command
                         // Windows pins a process's working directory until exit. The
@@ -140,7 +161,7 @@ pub fn connect(generation: u16) -> io::Result<Channel> {
                     #[cfg(windows)]
                     platform::isolate_stdio()?;
                     platform::detach(&mut command);
-                    child = Some(command.spawn()?);
+                    startup.0 = Some(command.spawn()?);
                 }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {}
@@ -149,11 +170,26 @@ pub fn connect(generation: u16) -> io::Result<Channel> {
         if start.elapsed() > TIMEOUT {
             return Err(ErrorKind::TimedOut.into());
         }
-        if let Some(process) = &mut child
+        if let Some(process) = &mut startup.0
             && process.try_wait()?.is_some()
         {
             return Err(io::Error::other("daemon startup failed"));
         }
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn detached_child_is_reaped_while_parent_lives() {
+    let child = Command::new("true").spawn().unwrap();
+    let pid = child.id() as i32;
+    drop(Startup(Some(child)));
+    let start = Instant::now();
+    // Signal zero probes existence without delivering a signal.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(start.elapsed() < TIMEOUT);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
 }

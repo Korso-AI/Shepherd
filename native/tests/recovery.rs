@@ -147,6 +147,12 @@ fn interrupted_announce() {
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     drop(a);
     leave.recv_timeout(Duration::from_secs(4)).unwrap();
+    // The request fits but the tools list plus the echoed ID cannot.
+    // Leave stdin open and idle until the relay reports the interruption.
+    b.send(json!({"jsonrpc":"2.0","method":"tools/list","id":"x".repeat(ipc::MAX_FRAME - 256)}));
+    assert_eq!(b.next()["error"]["code"], -32000);
+    b.send(json!({"jsonrpc":"2.0","method":"ping","id":44}));
+    assert_eq!(b.next()["id"], 44);
     b.send(rpc("sync"));
     assert!(b.next()["result"]["content"].is_array());
 }

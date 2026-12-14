@@ -116,6 +116,12 @@ pub struct Stream {
     timeout: u32,
 }
 impl Stream {
+    pub(super) fn disconnect(&self) {
+        // SAFETY: this server handle is live and refers only to this pipe instance.
+        unsafe {
+            DisconnectNamedPipe(self.file.as_raw_handle());
+        }
+    }
     fn checked(file: OwnedHandle, server: bool) -> io::Result<Self> {
         let mut pid = 0;
         unsafe {

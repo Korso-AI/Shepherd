@@ -79,7 +79,14 @@ pub fn run(mut reader: Channel, runtime: Handle) -> io::Result<()> {
 }
 async fn send(mut channel: Channel, reply: Value) -> Option<Channel> {
     tokio::task::spawn_blocking(move || {
-        channel.send(&serde_json::to_vec(&reply).ok()?).ok()?;
+        let result = serde_json::to_vec(&reply)
+            .map_err(io::Error::from)
+            .and_then(|data| channel.send(&data));
+        if result.is_err() {
+            // The blocking reader owns a clone and may never receive another frame.
+            channel.disconnect_server();
+            return None;
+        }
         Some(channel)
     })
     .await
