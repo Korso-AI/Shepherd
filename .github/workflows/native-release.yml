@@ -1,6 +1,12 @@
 name: Stage native Shepherd
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Build all targets or retry one platform
+        type: choice
+        default: all
+        options: [all, win32-x64, linux-x64, linux-arm64, darwin-x64, darwin-arm64]
 
 permissions:
   contents: read
@@ -8,19 +14,35 @@ permissions:
 jobs:
   acceptance:
     uses: ./.github/workflows/native.yml
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - id: select
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          node <<'NODE' >> "$GITHUB_OUTPUT"
+          const targets = [
+            { runner: "windows-2025", target: "win32-x64", suffix: ".exe" },
+            { runner: "ubuntu-24.04", target: "linux-x64" },
+            { runner: "ubuntu-24.04-arm", target: "linux-arm64" },
+            { runner: "macos-15-intel", target: "darwin-x64" },
+            { runner: "macos-15", target: "darwin-arm64" }
+          ];
+          const requested = process.env.TARGET;
+          const include = targets.filter(t => requested === "all" || t.target === requested);
+          if (!include.length) throw new Error("Unknown release target");
+          console.log("matrix=" + JSON.stringify({ include }));
+          NODE
   stage:
     if: github.ref == 'refs/heads/main'
-    needs: acceptance
+    needs: [acceptance, targets]
     environment: native-staging
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { runner: windows-2025, target: win32-x64, suffix: ".exe" }
-          - { runner: ubuntu-24.04, target: linux-x64 }
-          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
-          - { runner: macos-15-intel, target: darwin-x64 }
-          - { runner: macos-15, target: darwin-arm64 }
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     defaults:
@@ -45,9 +67,11 @@ jobs:
           version=$(cargo +1.93.1 metadata --manifest-path native/Cargo.toml --locked --no-deps --format-version 1 | node -p "JSON.parse(require('fs').readFileSync(0)).packages.find(p=>p.name==='shepherd').version")
           file="shepherd-$version-${{ matrix.target }}${{ matrix.suffix }}"
           cp "native/target/release/shepherd${{ matrix.suffix }}" "$file"
-          echo "FILE=$file" >> "$GITHUB_ENV"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "SHEPHERD_NATIVE_BIN=$(node -p "require('path').resolve('$file')")" >> "$GITHUB_ENV"
+          {
+            echo "FILE=$file"
+            echo "VERSION=$version"
+            echo "SHEPHERD_NATIVE_BIN=$(node -p "require('path').resolve('$file')")"
+          } >> "$GITHUB_ENV"
       - name: Sign digest with protected staging identity
         env:
           SHEPHERD_RELEASE_SIGNING_KEY: ${{ secrets.SHEPHERD_RELEASE_SIGNING_KEY }}

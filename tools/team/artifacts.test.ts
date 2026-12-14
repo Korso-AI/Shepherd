@@ -220,7 +220,7 @@ it("installs directly, upgrades managed paths and restores exact previous settin
     expect(await read()).toContain("shepherd-mcp");
     expect(first).toContain("--restore");
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   }
 }, 110000);
 
@@ -250,7 +250,8 @@ it("keeps both npm MCP aliases and the inbox hook", async () => {
       );
     }
   } finally {
-    await rm(home, { recursive: true, force: true });
+    // Windows can hold the working directory briefly after the npm shim exits.
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
