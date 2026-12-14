@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -19,7 +20,7 @@ const configSchema = z.object({
 export type PeerConfig = z.infer<typeof configSchema>;
 
 /** MCP request and response frames captured by a peer. */
-export type PeerTrace = { transcript: unknown[] };
+export type PeerTrace = { transcript: unknown[]; secretLeaks: string[] };
 
 const toolCommand = z.object({
   name: z.enum(["work", "sync", "announce", "done"]),
@@ -43,7 +44,8 @@ export const toolResult = z.object({
 const here = dirname(fileURLToPath(import.meta.url));
 const legacy = resolve(here, "../../packages/mcp-server/dist/index.js");
 
-function privateEnvironment(config: PeerConfig): NodeJS.ProcessEnv {
+/** Isolate fixture processes from ambient credentials and Git configuration. */
+export function fixtureEnvironment(home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (
@@ -56,13 +58,21 @@ function privateEnvironment(config: PeerConfig): NodeJS.ProcessEnv {
   }
   return {
     ...env,
-    HOME: config.home,
-    USERPROFILE: config.home,
-    APPDATA: join(config.home, "AppData", "Roaming"),
-    LOCALAPPDATA: join(config.home, "AppData", "Local"),
-    XDG_CONFIG_HOME: join(config.home, ".config"),
-    XDG_DATA_HOME: join(config.home, ".local", "share"),
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
     GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
+    GIT_TEMPLATE_DIR: join(home, "git-template"),
+  };
+}
+
+function privateEnvironment(config: PeerConfig): NodeJS.ProcessEnv {
+  return {
+    ...fixtureEnvironment(config.home),
     HUB_URL: config.origin,
     SHEPHERD_TOKEN: config.credential,
     SHEPHERD_INBOX_DIR: join(config.home, "inbox"),
@@ -132,6 +142,62 @@ function mcpConnection(
   };
 }
 
+const uuid = /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/gi;
+const claimLine = /^Work claimed \(workItemId: ([\da-f-]{36})\)/i;
+
+/** Replace capabilities before any MCP-derived data crosses the peer's stdout. */
+export function frameRedactor(
+  config: Pick<PeerConfig, "credential" | "origin" | "home" | "clone">,
+) {
+  const leaks = new Set<string>();
+  const claims = new Map<string, string>();
+  function scrub(frame: unknown): unknown {
+    let json = JSON.stringify(frame);
+    const credential = JSON.stringify(config.credential).slice(1, -1);
+    if (json.includes(credential)) {
+      leaks.add("peer credential");
+      json = json.replaceAll(credential, "<secret:credential>");
+    }
+    json = json.replace(/\bshp_[\w-]{43,}(?![\w-])/g, () => {
+      leaks.add("agent credential");
+      return "<secret:credential>";
+    });
+    json = json.replace(uuid, (value) => {
+      const claim = claims.get(value);
+      if (claim) return claim;
+      leaks.add("unexpected UUID");
+      return "<secret:uuid>";
+    });
+    for (const [value, label] of [
+      [config.home, "<peer-home>"],
+      [config.clone, "<peer-clone>"],
+      [config.origin, "<hub-origin>"],
+    ]) {
+      json = json.replaceAll(JSON.stringify(value).slice(1, -1), label);
+    }
+    return JSON.parse(json);
+  }
+  return {
+    scrub,
+    recordClaim(text: string) {
+      const id = claimLine.exec(text.replace(/^You are [^\n]+\.\n\n/, ""))?.[1];
+      if (id && z.string().uuid().safeParse(id).success) {
+        claims.set(
+          id,
+          `claim-${createHash("sha256").update(id).digest("hex").slice(0, 16)}`,
+        );
+      }
+    },
+    claimId(alias: unknown) {
+      for (const [id, label] of claims) if (label === alias) return id;
+      throw new Error("Scenario driver supplied an unknown claim");
+    },
+    issues() {
+      return [...leaks];
+    },
+  };
+}
+
 function writeFrame(frame: unknown): void {
   process.stdout.write(JSON.stringify(frame) + "\n");
 }
@@ -154,6 +220,7 @@ async function drivePeer(
   // The MCP client's diagnostics may contain local paths or opaque values.
   child.stderr.resume();
   const transcript: unknown[] = [];
+  const redact = frameRedactor(config);
   const mcp = mcpConnection(child, transcript);
   try {
     const initialized = await mcp.request("initialize", {
@@ -172,14 +239,25 @@ async function drivePeer(
 
     while (true) {
       const frame = await readFrame(commands, "Scenario driver");
-      if (frame === "finish") return { transcript };
+      if (frame === "finish") {
+        const clean = z.array(z.unknown()).parse(redact.scrub(transcript));
+        return { transcript: clean, secretLeaks: redact.issues() };
+      }
       const command = toolCommand.safeParse(frame);
       if (!command.success)
         throw new Error("Scenario driver sent an invalid tool command");
-      const result = await mcp.request("tools/call", command.data);
-      if (!toolResult.safeParse(result).success)
+      const args = command.data.arguments;
+      if (command.data.name === "done")
+        args.workItemId = redact.claimId(args.workItemId);
+      const result = toolResult.safeParse(
+        await mcp.request("tools/call", command.data),
+      );
+      if (!result.success)
         throw new Error("MCP client sent an invalid tool result");
-      writeFrame({ result });
+      if (command.data.name === "work") {
+        for (const { text } of result.data.content) redact.recordClaim(text);
+      }
+      writeFrame({ result: redact.scrub(result.data) });
     }
   } finally {
     child.stdin.end();

@@ -21,7 +21,12 @@ import {
   createTestPool,
   runTestMigrations,
 } from "../../packages/hub/test/setup.js";
-import { readFrame, toolResult, type PeerConfig } from "./peer.js";
+import {
+  fixtureEnvironment,
+  readFrame,
+  toolResult,
+  type PeerConfig,
+} from "./peer.js";
 
 /** The launch options used by the coordination baseline and its native successor. */
 export type Client = PeerConfig["client"];
@@ -46,7 +51,10 @@ const message = "Reference work is ready to review";
 const file = "src/reference.txt";
 const readyFrame = z.object({ ready: z.literal(true) });
 const resultFrame = z.object({ result: toolResult });
-const transcriptFrame = z.object({ transcript: z.array(z.unknown()) });
+const transcriptFrame = z.object({
+  transcript: z.array(z.unknown()),
+  secretLeaks: z.array(z.string()),
+});
 
 function startPeer(config: PeerConfig) {
   const child = spawn(process.execPath, ["--import", "tsx", peerEntry], {
@@ -83,8 +91,7 @@ function startPeer(config: PeerConfig) {
     },
     async finish() {
       send("finish");
-      const { transcript } = await receive(transcriptFrame);
-      return transcript;
+      return receive(transcriptFrame);
     },
     async close() {
       clearTimeout(deadline);
@@ -99,7 +106,10 @@ function startPeer(config: PeerConfig) {
 }
 
 function git(path: string, ...args: string[]) {
-  execFileSync("git", ["-C", path, ...args], { stdio: "pipe" });
+  execFileSync("git", ["-C", path, ...args], {
+    stdio: "pipe",
+    env: fixtureEnvironment(path),
+  });
 }
 
 async function createClones(root: string, workspace: string) {
@@ -207,10 +217,10 @@ async function observeOverlap(first: Peer, second: Peer, firstClone: string) {
     intent: secondIntent,
     pathGlobs,
   });
-  const firstId = /Work claimed \(workItemId: ([\da-f-]{36})\)/i.exec(
+  const firstId = /Work claimed \(workItemId: (claim-[\da-f]{16})\)/i.exec(
     firstWork,
   )?.[1];
-  const secondId = /Work claimed \(workItemId: ([\da-f-]{36})\)/i.exec(
+  const secondId = /Work claimed \(workItemId: (claim-[\da-f]{16})\)/i.exec(
     secondWork,
   )?.[1];
   if (!firstId || !secondId)
@@ -261,7 +271,7 @@ function sanitize(
     clean = clean.replaceAll(JSON.stringify(value).slice(1, -1), label);
   }
   const ids =
-    /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b|\b[\da-f]{7,40}\b(?=\s*\))/gi;
+    /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b|\bclaim-[\da-f]{16}\b|\b[\da-f]{7,40}\b(?=\s*\))/gi;
   clean = clean.replace(ids, (value) => {
     if (!replacements.has(value))
       replacements.set(value, `<id:${replacements.size + 1}>`);
@@ -350,12 +360,15 @@ export async function runTeam(
         for (const [index, session] of [...sessions].entries()) {
           replacements.set(session, `<secret:session-${index + 1}>`);
         }
-        const leaks = new Set<string>();
+        const leaks = new Set([
+          ...firstTrace.secretLeaks,
+          ...secondTrace.secretLeaks,
+        ]);
         return {
           ...observations,
           transcripts: [
-            sanitize(firstTrace, replacements, leaks),
-            sanitize(secondTrace, replacements, leaks),
+            sanitize(firstTrace.transcript, replacements, leaks),
+            sanitize(secondTrace.transcript, replacements, leaks),
           ],
           secretLeaks: [...leaks],
         };
