@@ -114,8 +114,11 @@ impl Session {
         };
         match result {
             Ok(active) => {
-                self.mail = Default::default();
-                self.mail.advertise(ctx, self.client.as_deref());
+                crate::mailbox::disk(|| {
+                    self.mail = Default::default();
+                    self.mail.advertise(ctx, self.client.as_deref());
+                })
+                .await;
                 self.next_beat = Some(crate::scheduler::first(ctx));
                 self.degraded = false;
                 self.retries = 0;
@@ -149,7 +152,7 @@ impl Session {
     }
     pub(crate) async fn rejected(&mut self, error: Error) {
         self.active = None;
-        self.mail = Default::default();
+        crate::mailbox::disk(|| self.mail = Default::default()).await;
         self.next_beat = None;
         self.failure = Some(error);
         self.interrupted();
@@ -166,7 +169,7 @@ impl Session {
         let _ = tokio::time::timeout(Duration::from_secs(5), self.leave()).await;
     }
     pub async fn leave(&mut self) {
-        self.mail = Default::default();
+        crate::mailbox::disk(|| self.mail = Default::default()).await;
         self.next_beat = None;
         self.degraded = false;
         if let Some(active) = self.active.take() {

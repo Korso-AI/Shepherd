@@ -9,12 +9,27 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
 };
 use tempfile::TempDir;
+
+// Keep the queue mutation and its in-memory bookkeeping in one poll so
+// cancellation cannot consume a message behind a cancelled request. Tokio
+// hands the async worker to a replacement thread during the blocking section.
+pub(crate) async fn disk<T>(work: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let _slot = SLOTS.acquire().await.unwrap();
+    if Handle::current().runtime_flavor() == RuntimeFlavor::MultiThread {
+        tokio::task::block_in_place(work)
+    } else {
+        // Single-threaded embedders have no worker pool to hand off to.
+        work()
+    }
+}
 
 pub(crate) fn directory(launch: &Launch) -> Option<PathBuf> {
     launch
@@ -129,9 +144,22 @@ pub struct Mailbox {
     briefing: Option<Announcement>,
     briefed: bool,
     seen: HashSet<Number>,
+    recent: VecDeque<Number>,
     pub(crate) ack: Vec<Number>,
 }
 impl Mailbox {
+    fn remember(&mut self, id: &Number) -> bool {
+        if !self.seen.insert(id.clone()) {
+            return false;
+        }
+        self.recent.push_back(id.clone());
+        // Hub tools mark delivery immediately and a successful heartbeat
+        // confirms the previous batch. Keep two full batches for overlap.
+        if self.recent.len() > 2 * 200 {
+            self.seen.remove(&self.recent.pop_front().unwrap());
+        }
+        true
+    }
     pub(crate) fn initialize(&mut self, ctx: &Context, client: Option<&str>) {
         self.advertise(ctx, client);
         if self.briefed || client.and_then(crate::hook::kind) == Some("claude") {
@@ -181,8 +209,10 @@ impl Mailbox {
             .filter(|a| !self.seen.contains(&a.id) && batch.insert(a.id.clone()))
             .collect();
         if !fresh.is_empty() && local.store(&fresh).is_ok() {
-            self.ack = fresh.into_iter().map(|a| a.id).collect();
-            self.seen.extend(self.ack.iter().cloned());
+            for item in fresh {
+                self.remember(&item.id);
+                self.ack.push(item.id);
+            }
         }
     }
     pub(crate) fn merge(&mut self, items: Vec<Announcement>) -> Vec<Announcement> {
@@ -192,12 +222,44 @@ impl Mailbox {
             .and_then(|local| take(local.dir.path()).ok())
             .unwrap_or_default();
         result.extend(self.briefing.take());
-        result.extend(items.into_iter().filter(|a| self.seen.insert(a.id.clone())));
+        result.extend(items.into_iter().filter(|a| self.remember(&a.id)));
         result.sort_by(|a, b| {
             a.id.as_f64()
                 .partial_cmp(&b.id.as_f64())
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         result
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn slow_mail_does_not_stop_other_sessions() {
+    let (ready, start) = tokio::sync::oneshot::channel();
+    let (resume, blocked) = std::sync::mpsc::channel();
+    let slow = tokio::spawn(async move {
+        disk(move || {
+            ready.send(()).unwrap();
+            blocked
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
+        })
+        .await
+    });
+    start.await.unwrap();
+    tokio::spawn(async move { resume.send(()).unwrap() })
+        .await
+        .unwrap();
+    slow.await.unwrap();
+}
+
+#[test]
+fn recent_delivery_window_is_bounded() {
+    let mut mail = Mailbox::default();
+    for id in 0..1000 {
+        assert!(mail.remember(&id.into()));
+    }
+    assert_eq!(mail.seen.len(), 400);
+    for id in 600..1000 {
+        assert!(!mail.remember(&id.into()));
     }
 }

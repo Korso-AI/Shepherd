@@ -190,8 +190,11 @@ pub async fn tick(s: &mut Session, now: Instant) -> Result<(), Error> {
             }
         }
     }
-    s.mail
-        .fetched(&s.ctx, s.client.as_deref(), response.announcements);
+    crate::mailbox::disk(|| {
+        s.mail
+            .fetched(&s.ctx, s.client.as_deref(), response.announcements)
+    })
+    .await;
     Ok(())
 }
 

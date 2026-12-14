@@ -31,7 +31,7 @@ pub(crate) fn protocol_version(p: &Value) -> &str {
 async fn initialize(s: &mut Session, p: &Value) -> Value {
     s.client = p["clientInfo"]["name"].as_str().map(str::to_owned);
     if s.active.is_some() {
-        s.mail.initialize(&s.ctx, s.client.as_deref())
+        crate::mailbox::disk(|| s.mail.initialize(&s.ctx, s.client.as_deref())).await
     }
     let instructions = if s.ctx.linked {
         SURFACE["linked"]
@@ -195,7 +195,7 @@ async fn coordinate(s: &mut Session, path: &str, body: Value) -> Result<String, 
                     r.announcements,
                 )
             };
-            let items = s.mail.merge(items);
+            let items = crate::mailbox::disk(|| s.mail.merge(items)).await;
             if !items.is_empty() {
                 base.push_str("\n\n");
                 base.push_str(&format::announcements(&items, false))
@@ -214,7 +214,7 @@ async fn coordinate(s: &mut Session, path: &str, body: Value) -> Result<String, 
             section = rendered;
         }
     }
-    l.announcements = s.mail.merge(l.announcements);
+    l.announcements = crate::mailbox::disk(|| s.mail.merge(l.announcements)).await;
     let mut text = format::landscape(&l, &s.active.as_ref().unwrap().agent_name, id.as_deref());
     text.push_str(&section);
     Ok(text)

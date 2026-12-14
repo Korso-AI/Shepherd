@@ -340,3 +340,30 @@ async fn live_lock_cannot_authorize_recycled_processes() {
         assert_eq!(tool(&mut s).await, 1);
     }
 }
+
+#[tokio::test]
+async fn busy_queue_is_retried_before_ack() {
+    let f = Fixture::new();
+    let mut session = f.open(1, "pi").await;
+    let path = fs::read_dir(f.input("pi").dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.join("guard"))
+        .unwrap();
+    guard.try_lock().unwrap();
+    beat(&mut session, 1).await;
+    assert!(!path.join("queue").exists());
+    drop(guard);
+    beat(&mut session, 2).await;
+    assert_eq!(hook::drain(f.input("pi")).len(), 1);
+    beat(&mut session, 3).await;
+    let log = f.beats.lock().unwrap();
+    assert!(log[1].get("ackAnnouncementIds").is_none());
+    assert_eq!(log[2]["ackAnnouncementIds"], json!([7]));
+}
