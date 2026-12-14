@@ -17,14 +17,15 @@ const INTERRUPTED: &str = "Shepherd interrupted. Outcome of any pending change i
 pub struct Initialization {
     generation: u16,
     launch: Launch,
-    initialize: Option<Vec<u8>>,
+    initialize: Option<Value>,
+    replay_id: String,
 }
 
 pub fn resume(saved: &Initialization) -> io::Result<Channel> {
     let mut tx = ipc::connect(saved.generation)?;
     tx.send(&serde_json::to_vec(&saved.launch)?)?;
     if let Some(request) = &saved.initialize {
-        tx.send(request)?;
+        tx.send(&serde_json::to_vec(request)?)?;
     }
     Ok(tx)
 }
@@ -37,7 +38,7 @@ struct State {
 
 impl State {
     fn forward(&mut self, line: &[u8]) -> io::Result<()> {
-        let Ok(message) = serde_json::from_slice::<Value>(line) else {
+        let Ok(mut message) = serde_json::from_slice::<Value>(line) else {
             return Ok(());
         };
         if message["jsonrpc"] != "2.0" {
@@ -45,9 +46,10 @@ impl State {
         }
         if message["method"] == "notifications/cancelled" {
             let key = message["params"]["requestId"].to_string();
-            if self.pending.remove(&key) {
-                self.bytes -= key.len()
+            if !self.pending.remove(&key) {
+                return Ok(());
             }
+            self.bytes -= key.len();
         } else if message.get("method").is_some()
             && (message["id"].is_string() || message["id"].is_number())
         {
@@ -61,7 +63,10 @@ impl State {
             }
             self.pending.insert(key);
             if message["method"] == "initialize" {
-                self.saved.initialize = Some(line.to_vec())
+                // Internal replay has no client-side pending entry. Keep its
+                // ID private so the client can immediately reuse its own ID.
+                message["id"] = json!(self.saved.replay_id);
+                self.saved.initialize = Some(message)
             }
         }
         if let Some(tx) = &mut self.tx
@@ -80,15 +85,12 @@ fn emit(reply: &Value) -> io::Result<()> {
 }
 fn output(mut rx: Channel, shared: Arc<Mutex<State>>) -> io::Result<()> {
     let mut interrupted = false;
-    let mut restoring = false;
+    let replay_id = shared.lock().unwrap().saved.replay_id.clone();
     loop {
         while let Ok(data) = rx.receive() {
             let mut reply: Value = serde_json::from_slice(&data)?;
             if reply.get("method").is_none() {
-                // Replies are serialized by the daemon. Only consume our
-                // replayed initialize, even when the next call reuses its ID.
-                if restoring {
-                    restoring = false;
+                if reply["id"] == replay_id {
                     continue;
                 }
                 let key = reply["id"].to_string();
@@ -112,7 +114,7 @@ fn output(mut rx: Channel, shared: Arc<Mutex<State>>) -> io::Result<()> {
                 state.tx = None;
                 state.bytes = 0;
                 let failed = std::mem::take(&mut state.pending);
-                restoring = state.saved.initialize.is_some();
+
                 let connected = resume(&state.saved).and_then(|tx| {
                     let reader = tx.try_clone()?;
                     state.tx = Some(tx);
@@ -140,6 +142,10 @@ pub fn run(generation: u16) -> io::Result<()> {
         generation,
         launch: Launch::capture()?,
         initialize: None,
+        replay_id: format!(
+            "shepherd-restore-{:016x}",
+            getrandom::u64().map_err(|_| io::Error::other("cannot allocate replay id"))?
+        ),
     };
     let tx = resume(&saved)?;
     let rx = tx.try_clone()?;

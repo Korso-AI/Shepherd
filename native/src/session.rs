@@ -156,6 +156,9 @@ impl Session {
         if error == Error::Status(404) {
             // A missing session can also mean lost membership. Only a fresh
             // authorized join with the same workspace and credential may resume.
+            // If cancellation drops the in-flight join, the scheduler still
+            // has a deadline. A completed join replaces or clears it.
+            self.retry(Instant::now(), error);
             self.join().await;
         }
     }

@@ -16,6 +16,10 @@ fn interrupted_announce() {
         thread::sleep(Duration::from_millis(10))
     }
     let (tx, rx) = mpsc::channel();
+    let (restoring, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let blocked = std::sync::Mutex::new(blocked);
+    let joins = AtomicUsize::new(0);
     let (left, leave) = mpsc::channel();
     let writes = Arc::new(AtomicUsize::new(0));
     let count = writes.clone();
@@ -24,6 +28,15 @@ fn interrupted_announce() {
             return (401, json!({}));
         }
         match path {
+            "/join" if token == "a-test" && joins.fetch_add(1, SeqCst) == 1 => {
+                restoring.send(()).unwrap();
+                blocked
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(4))
+                    .unwrap();
+                (200, joined())
+            }
             "/join" => (200, joined()),
             "/leave" => {
                 let _ = left.send(());
@@ -80,6 +93,18 @@ fn interrupted_announce() {
     drop(daemon);
     let reply = a.next().to_string();
     assert!(reply.contains("uncertain") && reply.contains("sync") && reply.contains("reassert"));
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let init_id = &legacy()["linked"][0]["request"]["id"];
+    a.send(
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":init_id}}),
+    );
+    for id in [801, 802] {
+        a.send(json!({"jsonrpc":"2.0","method":"ping","id":id}));
+    }
+    thread::sleep(Duration::from_millis(100));
+    release.send(()).unwrap();
+    assert_eq!(a.next()["id"], 801);
+    assert_eq!(a.next()["id"], 802);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ipc::existing(g).is_ok_and(|c| c.other_clients == 2) {
         assert!(Instant::now() < deadline);
@@ -215,4 +240,32 @@ async fn read_recovers_but_uncertain_write_is_never_replayed() {
     req["params"]["arguments"] = json!({"body":"hello"});
     assert!(invoke(&mut s, req).await.to_string().contains("uncertain"));
     assert_eq!(writes.load(SeqCst), 1);
+}
+
+#[tokio::test]
+async fn cancelled_rejoin_keeps_retry_scheduled() {
+    let joins = AtomicUsize::new(0);
+    let (started, mut waiting) = tokio::sync::mpsc::channel(1);
+    let h = hub(move |path, _, _| match path {
+        "/join" => {
+            if joins.fetch_add(1, SeqCst) == 1 {
+                started.blocking_send(()).unwrap();
+                thread::sleep(Duration::from_secs(3));
+            }
+            (200, joined())
+        }
+        "/sync" => (404, json!({})),
+        _ => (200, json!({"ok":true})),
+    });
+    let tmp = fixture(true);
+    let mut s = session::open(context(&tmp, &h)).await;
+    tokio::select! {
+        _=invoke(&mut s,rpc("sync"))=>panic!("expected blocked replacement join"),
+        ready=waiting.recv()=>assert_eq!(ready,Some(())),
+    }
+    assert!(s.active.is_none());
+    scheduler::tick(&mut s, Instant::now() + Duration::from_secs(31))
+        .await
+        .unwrap();
+    assert!(s.active.is_some());
 }
