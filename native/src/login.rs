@@ -24,6 +24,7 @@ pub enum LoginError {
     Keychain,
     Local,
     Busy,
+    Incomplete,
     Origin,
     Invalid,
     Browser,
@@ -41,6 +42,9 @@ impl From<LoginError> for io::Error {
                 "Shepherd cannot access the OS keychain. Configure HUB_URL and SHEPHERD_TOKEN or TEAM_TOKEN explicitly."
             }
             Local => "Shepherd cannot access the local device record.",
+            Incomplete => {
+                "Shepherd profile cleanup was interrupted. Run shepherd logout before pairing again."
+            }
             Busy => "Another login or logout is in progress for this profile.",
             Origin => {
                 "Expected a trusted HTTPS origin matching this profile. Check HUB_URL and --console."
@@ -91,20 +95,23 @@ pub(crate) fn configure_relay(l: &mut Launch) -> io::Result<()> {
     if explicit() {
         return Ok(());
     }
-    // A credentialless launch still serves ping and configuration diagnostics.
-    // Do not prompt for keychain access on a machine with no local profile.
-    let name = profile()?;
-    if !credentials::configured(l.home.as_deref().ok_or(Local)?, &name)? {
-        return Ok(());
+    configure(l, &Vault, &profile()?)?;
+    if l.get("SHEPHERD_DEVICE").is_some() {
+        // Launch capture drops non-Unicode values. Never ignore a malformed override.
+        hub()?;
     }
-    hub()?;
-    Ok(configure(l, &Vault, &name)?)
+    Ok(())
 }
 pub fn configure(l: &mut Launch, store: &impl Store, name: &str) -> Result<(), LoginError> {
     if l.get("SHEPHERD_TOKEN").is_some() || l.get("TEAM_TOKEN").is_some() {
         return Ok(());
     }
-    let (p, id) = Profile::load(l.home.as_deref().ok_or(Local)?, name, store)?.ok_or(Missing)?;
+    // Credentialless launches still serve ping and configuration diagnostics.
+    let home = l.home.as_deref().ok_or(Local)?;
+    if !credentials::configured(home, name)? {
+        return Ok(());
+    }
+    let (p, id) = Profile::load(home, name, store)?.ok_or(Missing)?;
     p.install(store, &id, l)
 }
 

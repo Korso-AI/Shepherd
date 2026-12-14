@@ -62,18 +62,26 @@ fn index(name: &str) -> Result<String, LoginError> {
 fn directory(home: &Path) -> PathBuf {
     home.join(".shepherd/profiles")
 }
+fn paired(home: &Path, index: &str) -> PathBuf {
+    directory(home).join(index).with_extension("paired")
+}
 pub(crate) fn configured(home: &Path, name: &str) -> Result<bool, LoginError> {
-    Ok(directory(home).join(index(name)?).is_file())
+    Ok(paired(home, &index(name)?).is_file())
 }
 pub(crate) fn lock(home: &Path, name: &str) -> Result<File, LoginError> {
     let dir = directory(home);
     fs::create_dir_all(&dir).map_err(|_| Local)?;
     let file = File::options()
         .create(true)
-        .append(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
         .open(dir.join(index(name)?))
         .map_err(|_| Local)?;
-    file.try_lock().map_err(|_| Busy)?;
+    file.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => Busy,
+        std::fs::TryLockError::Error(_) => Local,
+    })?;
     Ok(file)
 }
 
@@ -115,7 +123,7 @@ impl Profile {
         };
         let b: Binding = serde_json::from_str(&raw).map_err(|_| Keychain)?;
         let p = Self::new(home, name, &b.hub, &b.console)?;
-        if !crate::wire::uuid(&b.id) || !p.marker(&b.id).is_file() {
+        if !crate::wire::uuid(&b.id) {
             return Err(Local);
         }
         Ok(Some((p, b.id)))
@@ -133,6 +141,10 @@ impl Profile {
         directory(&self.home).join(self.key(id))
     }
     pub(crate) fn agent(&self, store: &impl Store, id: &str) -> Result<String, LoginError> {
+        // Only logout may recover a binding after interrupted deletion.
+        if !paired(&self.home, &self.index).is_file() || !self.marker(id).is_file() {
+            return Err(Incomplete);
+        }
         store
             .read(&format!("agent-{}", self.key(id)))?
             .ok_or(Keychain)
@@ -179,11 +191,13 @@ impl Profile {
         })
         .map_err(|_| Invalid)?;
         fs::create_dir_all(directory(&self.home)).map_err(|_| Local)?;
-        File::create_new(self.marker(id)).map_err(|_| Local)?;
         let result = (|| {
             store.write(&format!("agent-{}", self.key(id)), agent)?;
             self.renew(store, id, token, expires)?;
-            store.write(&self.index, &raw)
+            store.write(&self.index, &raw)?;
+            File::create_new(self.marker(id)).map_err(|_| Local)?;
+            File::create_new(paired(&self.home, &self.index)).map_err(|_| Local)?;
+            Ok(())
         })();
         if result.is_err() {
             let _ = self.remove(store, id);
@@ -191,11 +205,13 @@ impl Profile {
         result
     }
     pub fn remove(&self, store: &impl Store, id: &str) -> Result<(), LoginError> {
-        let marker = fs::remove_file(self.marker(id)).map_err(|_| Local);
-        let pointer = store.delete(&self.index);
+        // Keep the binding addressable for logout until cleanup has succeeded.
+        let marker = clear(self.marker(id));
+        let selected = clear(paired(&self.home, &self.index));
         let agent = store.delete(&format!("agent-{}", self.key(id)));
         let cli = store.delete(&format!("cli-{}", self.key(id)));
-        marker.and(pointer).and(agent).and(cli)
+        marker.and(selected).and(agent).and(cli)?;
+        store.delete(&self.index)
     }
     pub(crate) fn install(
         &self,
@@ -213,6 +229,13 @@ impl Profile {
         l.env.insert("SHEPHERD_TOKEN".into(), token);
         l.env.insert("SHEPHERD_DEVICE".into(), self.key(id));
         Ok(())
+    }
+}
+fn clear(path: PathBuf) -> Result<(), LoginError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Local),
     }
 }
 pub(crate) fn active(l: &Launch) -> bool {
