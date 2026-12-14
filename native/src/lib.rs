@@ -1,6 +1,7 @@
 mod backup;
 pub mod consent;
 pub mod context;
+pub mod credentials;
 pub mod daemon;
 pub mod format;
 pub mod git;
@@ -8,6 +9,7 @@ pub mod hook;
 pub mod hub;
 pub mod install;
 pub mod ipc;
+pub mod login;
 mod mailbox;
 pub mod mcp;
 pub mod relay;

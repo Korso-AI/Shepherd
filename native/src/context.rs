@@ -164,7 +164,9 @@ pub fn resolve(input: Launch) -> Result<Context, ConfigError> {
     if !input.cwd.is_absolute()
         || input.home.as_ref().is_some_and(|p| !p.is_absolute())
         || input.env.iter().any(|(k, v)| {
-            (!CONFIG.contains(&k.as_str()) && !GIT_ENV.contains(&k.as_str()))
+            (k != "SHEPHERD_DEVICE"
+                && !CONFIG.contains(&k.as_str())
+                && !GIT_ENV.contains(&k.as_str()))
                 || (CONFIG.contains(&k.as_str())
                     && !k.starts_with("SHEPHERD_ALLOW")
                     && k != "SHEPHERD_NO_AUTO_HOOKS"

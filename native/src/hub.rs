@@ -82,6 +82,9 @@ async fn once<T: DeserializeOwned>(
     path: &str,
     body: Option<Value>,
 ) -> Result<T, Error> {
+    if !crate::credentials::active(&ctx.launch) {
+        return Err(Error::Status(401));
+    }
     crate::scheduler::admit(ctx, path)?;
     let client = CLIENT.as_ref().map_err(|_| Error::Unavailable)?;
     let url = format!("{}{path}", ctx.hub_url);

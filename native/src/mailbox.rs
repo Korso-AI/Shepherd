@@ -16,12 +16,13 @@ use std::{
 };
 use tempfile::TempDir;
 
+pub(crate) static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
 // Keep the queue mutation and its in-memory bookkeeping in one poll so
 // cancellation cannot consume a message behind a cancelled request. Tokio
 // hands the async worker to a replacement thread during the blocking section.
 pub(crate) async fn disk<T>(work: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
-    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
     let _slot = SLOTS.acquire().await.unwrap();
     if Handle::current().runtime_flavor() == RuntimeFlavor::MultiThread {
         tokio::task::block_in_place(work)

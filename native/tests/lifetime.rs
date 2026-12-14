@@ -12,6 +12,7 @@ fn generation(slot: u16) -> u16 {
 fn launch(g: u16) -> std::process::Child {
     Command::new(env!("CARGO_BIN_EXE_shepherd"))
         .arg("mcp")
+        .env("TEAM_TOKEN", "synthetic-lifetime-fixture")
         .env("SHEPHERD_GENERATION", g.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -90,6 +91,7 @@ fn wrong_peer() {
     let mut listener = shepherd::ipc::Listener::bind(generation).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_shepherd"))
         .arg("mcp")
+        .env("TEAM_TOKEN", "synthetic-lifetime-fixture")
         .env("SHEPHERD_GENERATION", generation.to_string())
         .env("SHEPHERD_TOKEN", "synthetic-test-value")
         .stdin(Stdio::piped())
@@ -118,6 +120,7 @@ fn restart_after_owner_loss_and_stdio_ping() {
     daemon.wait().unwrap();
     let mut relay = Command::new(env!("CARGO_BIN_EXE_shepherd"))
         .arg("mcp")
+        .env("TEAM_TOKEN", "synthetic-lifetime-fixture")
         .env("SHEPHERD_GENERATION", generation.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -148,6 +151,7 @@ fn releases_launch_directory() {
     let g = generation(9);
     let mut relay = Command::new(env!("CARGO_BIN_EXE_shepherd"))
         .arg("mcp")
+        .env("TEAM_TOKEN", "synthetic-lifetime-fixture")
         .current_dir(repo.path())
         .env("SHEPHERD_GENERATION", g.to_string())
         .stdin(Stdio::piped())

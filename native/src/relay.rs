@@ -165,9 +165,11 @@ fn output(mut rx: Channel, shared: Arc<Mutex<State>>) -> io::Result<()> {
     }
 }
 pub fn run(generation: u16) -> io::Result<()> {
+    let mut launch = Launch::capture()?;
+    crate::login::configure_relay(&mut launch)?;
     let saved = Initialization {
         generation,
-        launch: Launch::capture()?,
+        launch,
         initialize: None,
         replay_id: format!(
             "shepherd-restore-{:016x}",

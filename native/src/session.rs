@@ -150,18 +150,28 @@ impl Session {
     pub(crate) fn interrupted(&mut self) {
         self.guidance=Some("Shepherd presence interrupted. Call sync and reassert intended claims before relying on them.".into());
     }
-    pub(crate) async fn rejected(&mut self, error: Error) {
-        self.active = None;
-        crate::mailbox::disk(|| self.mail = Default::default()).await;
+    // Acquiring a disk slot can suspend and be cancelled. Remove all authority
+    // and delivery state from the session before handing off cleanup.
+    fn detach(
+        &mut self,
+        failure: Option<Error>,
+    ) -> (Option<JoinResponse>, crate::mailbox::Mailbox) {
         self.next_beat = None;
-        self.failure = Some(error);
+        self.degraded = false;
+        self.retries = 0;
+        self.failure = failure;
+        (self.active.take(), std::mem::take(&mut self.mail))
+    }
+    pub(crate) async fn rejected(&mut self, error: Error) {
+        let (_, mail) = self.detach(Some(error));
         self.interrupted();
-        if error == Error::Status(404) {
-            // A missing session can also mean lost membership. Only a fresh
-            // authorized join with the same workspace and credential may resume.
-            // If cancellation drops the in-flight join, the scheduler still
-            // has a deadline. A completed join replaces or clears it.
+        let missing = error == Error::Status(404);
+        if missing {
+            // A lost session requires a fresh authorized join even after cancellation.
             self.retry(Instant::now(), error);
+        }
+        crate::mailbox::disk(move || drop(mail)).await;
+        if missing {
             self.join().await;
         }
     }
@@ -169,10 +179,9 @@ impl Session {
         let _ = tokio::time::timeout(Duration::from_secs(5), self.leave()).await;
     }
     pub async fn leave(&mut self) {
-        crate::mailbox::disk(|| self.mail = Default::default()).await;
-        self.next_beat = None;
-        self.degraded = false;
-        if let Some(active) = self.active.take() {
+        let (active, mail) = self.detach(None);
+        crate::mailbox::disk(move || drop(mail)).await;
+        if let Some(active) = active {
             let _ = hub::request::<Value>(
                 &self.ctx,
                 "/leave",
@@ -238,7 +247,6 @@ impl Session {
         self.tripwire = None;
         if switching {
             self.guidance = None;
-            self.failure = None;
             self.leave().await
         }
         if self.active.is_none() {
@@ -260,7 +268,6 @@ impl Session {
         if !self.ctx.linked {
             self.guidance = None;
             self.leave().await;
-            self.failure = None
         }
         result.map_err(|_| "Unable to remove the marker or record the local decline.")?;
         Ok("Unlinked — this repo will stay uncoordinated and won't ask again. Run `link` to re-enable.".into())
@@ -319,6 +326,66 @@ impl Session {
                 }
             }
             None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn blocked_cleanup_cannot_retain_old_authority() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut launch = crate::context::Launch::capture().unwrap();
+        launch.cwd = tmp.path().into();
+        launch.home = Some(tmp.path().into());
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        launch.env = [
+            ("TEAM_TOKEN", "fake"),
+            ("HUB_URL", "http://localhost:1"),
+            ("WORKSPACE", "new"),
+            ("HUMAN", "tester"),
+            ("BRANCH", "main"),
+            ("REPO", "repo"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let mut session = open(crate::context::resolve(launch).unwrap()).await;
+        let _all = crate::mailbox::SLOTS.acquire_many(8).await.unwrap();
+        for op in ["switch", "unlink", "reject", "missing"] {
+            session.ctx.workspace = "old".into();
+            session.ctx.linked = true;
+            session.next_beat = Some(Instant::now());
+            session.active = Some(
+                JoinResponse::try_from(
+                    json!({"sessionId":"12345678-ABCD-0000-1234-123456789abc","agentName":"test"}),
+                )
+                .unwrap(),
+            );
+            session.mail.ack.push(1.into());
+            let error = Error::Status(if op == "missing" { 404 } else { 403 });
+            let result = tokio::time::timeout(Duration::from_millis(10), async {
+                match op {
+                    "switch" => {
+                        session.link(Some("new")).await.unwrap();
+                    }
+                    "unlink" => {
+                        session.unlink().await.unwrap();
+                    }
+                    _ => session.rejected(error).await,
+                }
+            })
+            .await;
+            assert!(result.is_err());
+            assert!(session.active.is_none(), "{op}");
+            assert!(session.mail.ack.is_empty());
+            assert_eq!(session.next_beat.is_some(), op == "missing");
+            match op {
+                "switch" => assert_eq!(session.ctx.workspace, "new"),
+                "unlink" => assert!(!session.ctx.linked),
+                _ => assert_eq!(session.failure, Some(error)),
+            }
         }
     }
 }
