@@ -165,6 +165,7 @@ fn proof_bound_loopback() {
         Duration::from_secs(3),
         |url| {
             assert_eq!(url.path(), "/shepherd/device");
+            assert!(url.query().unwrap().contains("127%2E0%2E0%2E1"));
             browser = url.query_pairs().into_owned().collect();
             let callback = Url::parse(&browser["callback"]).unwrap();
             assert_eq!(callback.host_str(), Some("127.0.0.1"));

@@ -136,6 +136,10 @@ pub fn authorize<T>(
         url.query_pairs_mut().append_pair("deviceId", id);
     }
     let deadline = Instant::now() + timeout.min(Duration::from_secs(300));
+    // NextURL rewrites literal loopback IPs even inside a query to localhost.
+    // Escape dots on the browser leg so approval and exchange bind the same URI.
+    let query = url.query().ok_or(Origin)?.replace('.', "%2E");
+    url.set_query(Some(&query));
     open(&url)?;
     let mut stream = loop {
         if Instant::now() >= deadline {
