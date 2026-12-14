@@ -37,6 +37,8 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build -w @korso/shepherd
+      # npm ci can run before the workspace bin targets exist.
+      - run: npm rebuild @korso/shepherd --offline
       - run: npm run wire:check
       - run: rustup toolchain install 1.93.1 --profile minimal
       - run: cargo +1.93.1 test --locked --manifest-path native/Cargo.toml

@@ -500,7 +500,10 @@ warms an isolated npm cache with the published package and runs offline thereaft
   Windows uses WorkingSetPrivate including console hosts. Linux sums smaps_rollup
   private clean, dirty and huge pages. macOS counts private resident pages through
   proc_regioninfo. The pinned process family includes launchers, wrappers and the
-  daemon once. Short-lived descendants are counted separately. CPU is cumulative
+  daemon once. Track late descendants by PID and start time. Five consecutive
+  observations trigger a native wrapper failure or restart the baseline window
+  with that process pinned. A second baseline expansion fails the run. Short-lived
+  descendants are counted separately. CPU is cumulative
   process time consumed by the pinned family over the window in milliseconds,
   subject to the platform's timer precision.
 - Inspect startup to connection, concurrent MCP tools/list latency, up to four

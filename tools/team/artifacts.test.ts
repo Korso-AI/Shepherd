@@ -2,10 +2,21 @@ import { z } from "zod";
 import { execFileSync } from "node:child_process";
 import { fixtureEnvironment } from "./peer.js";
 import { expect, it } from "vitest";
-import { generateKeyPairSync } from "node:crypto";
-import { readFile, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { launch } from "./measure.js";
+import { closePeers } from "./collectors.js";
+import { fixtureHub, type Command } from "./benchmarkFixture.js";
+import { generateKeyPairSync, randomInt, randomUUID } from "node:crypto";
+import {
+  access,
+  copyFile,
+  mkdir,
+  readFile,
+  mkdtemp,
+  writeFile,
+  rm,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, resolve, join } from "node:path";
+import { basename, dirname, resolve, join, delimiter } from "node:path";
 import {
   checkEvidence,
   releaseTarget,
@@ -111,6 +122,29 @@ it("holds a default switch on incomplete evidence, a Windows miss or insufficien
   expect(() => checkEvidence(baseline, native, "win32-x64", "other")).toThrow();
 });
 
+async function initialize(home: string, command: Command, nativePath?: string) {
+  const token = randomUUID();
+  const hub = await fixtureHub(token);
+  const env = fixtureEnvironment(home);
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path")!;
+  env[pathKey] = resolve("node_modules/.bin") + delimiter + env[pathKey];
+  const peer = launch(command, home, {
+    ...env,
+    HUB_URL: hub.origin,
+    TEAM_TOKEN: token,
+    WORKSPACE: "memory",
+    HUMAN: "smoke",
+    SHEPHERD_GENERATION: String(randomInt(1, 65536)),
+    SHEPHERD_NO_AUTO_HOOKS: "1",
+  });
+  try {
+    await peer.initialize(!nativePath);
+  } finally {
+    hub.close();
+    await closePeers([peer], new Map(), nativePath);
+  }
+}
+
 it("installs directly, upgrades managed paths and restores exact previous settings", async () => {
   const binary =
     process.env.SHEPHERD_NATIVE_BIN ??
@@ -149,6 +183,8 @@ it("installs directly, upgrades managed paths and restores exact previous settin
       "0.0.0-0123456789abcdef",
       basename(current.command),
     );
+    await mkdir(dirname(previous), { recursive: true });
+    await copyFile(binary, previous);
     const old = JSON.stringify({
       mcpServers: { shepherd: { command: previous, args: ["mcp"] } },
     });
@@ -164,6 +200,13 @@ it("installs directly, upgrades managed paths and restores exact previous settin
       );
     restore(upgraded);
     expect(await read()).toEqual(old);
+    const restored = settings.parse(JSON.parse(await read())).mcpServers
+      .shepherd;
+    await initialize(
+      home,
+      { file: restored.command, args: restored.args },
+      restored.command,
+    );
     await writeFile(
       file,
       JSON.stringify({ mcpServers: { shepherd: { command: "shepherd-mcp" } } }),
@@ -178,7 +221,7 @@ it("installs directly, upgrades managed paths and restores exact previous settin
   } finally {
     await rm(home, { recursive: true, force: true });
   }
-});
+}, 110000);
 
 it("keeps both npm MCP aliases and the inbox hook", async () => {
   const pkg = JSON.parse(
@@ -189,6 +232,25 @@ it("keeps both npm MCP aliases and the inbox hook", async () => {
     "shepherd-mcp": "dist/index.js",
     "shepherd-inbox-hook": "dist/inboxHook.js",
   });
+  const home = await mkdtemp(join(tmpdir(), "alias-"));
+  try {
+    for (const alias of ["shepherd", "shepherd-mcp"]) {
+      const windows = process.platform === "win32";
+      const file = resolve(
+        "node_modules/.bin",
+        alias + (windows ? ".cmd" : ""),
+      );
+      await access(file);
+      await initialize(
+        home,
+        windows
+          ? { file: "cmd.exe", args: ["/d", "/c", alias + ".cmd"] }
+          : { file, args: [] },
+      );
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 it("recognizes all five release targets and directs unsupported systems to npm", () => {

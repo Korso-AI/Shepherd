@@ -66,7 +66,8 @@ export function summarize(samples: number[][]): {
   return { medianMiB: (left + right) / 2 / mib, peakMiB: totals.at(-1)! / mib };
 }
 
-function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
+/** Launch a disposable stdio MCP client and check initialization and discovery. */
+export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
   const child = spawn(command.file, command.args, {
     cwd,
     env,
@@ -197,12 +198,17 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
     )
       throw new Error("Persistent native wrappers detected");
   }
-  const sampler = openSampler();
+  // Keep helpers that span one sampling boundary transient on a full run.
+  const sampler = openSampler(
+    run.nativePath ? "native" : "legacy",
+    run.quick ? 2 : 5,
+  );
   const offsetsMs: number[] = [];
   const transientCounts: number[] = [];
   try {
-    const initial = await sampler.read(expected);
-    const start = performance.now();
+    let initial = await sampler.read(expected);
+    let start = performance.now();
+    let restarted = false;
     let cpuMs = 0;
     for (
       let index = 1;
@@ -213,6 +219,17 @@ async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
       if (!run.hub.connected(count, run.quick ? 0 : 2))
         throw new Error("Fixture hub lost an active MCP session");
       const sample = await sampler.read(expected);
+      // Every baseline sample and CPU delta must cover the same processes.
+      // Restart once with the promoted identities, fail on further instability.
+      if (sample.bytes.length !== initial.bytes.length) {
+        if (restarted) throw new Error("Unstable benchmark process tree");
+        restarted = true;
+        initial = sample;
+        start = performance.now();
+        samples.length = offsetsMs.length = transientCounts.length = 0;
+        index = 0;
+        continue;
+      }
       offsetsMs.push(performance.now() - start);
       samples.push(sample.bytes);
       transientCounts.push(sample.transients);

@@ -33,6 +33,10 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - run: npx tsc -b packages/shared
+      - run: npm run build -w @korso/shepherd
+      # npm ci can run before the workspace bin targets exist.
+      - run: npm rebuild @korso/shepherd --offline
       - run: rustup toolchain install 1.93.1 --profile minimal
       - run: cargo +1.93.1 test --locked --manifest-path native/Cargo.toml --test install
       - run: cargo +1.93.1 build --release --locked --manifest-path native/Cargo.toml

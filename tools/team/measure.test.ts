@@ -2,6 +2,7 @@ import { openSampler } from "./sampler.js";
 import { expect, it } from "vitest";
 import {
   collect,
+  captureFamilies,
   matchingProcesses,
   processFamily,
   processInventory,
@@ -131,5 +132,53 @@ it("samples stable identities repeatedly with CPU and memory", async () => {
     );
   } finally {
     sampler.close();
+  }
+});
+
+it("rejects a persistent late native wrapper and promotes its exact identity for the baseline", async () => {
+  const root = spawn(
+    process.execPath,
+    [
+      "-e",
+      `
+ const {spawn}=require("node:child_process");
+ process.stdin.once("data",()=>{
+ const child=spawn(process.execPath,["-e","process.stdin.resume()"]);
+ child.once("exit",()=>process.stdout.write("done"));
+ process.stdout.write("ready");
+ process.stdin.once("data",()=>child.stdin.end());
+ });
+ process.stdin.on("end",()=>process.exit());
+ `,
+    ],
+    { windowsHide: true },
+  );
+  const closed = once(root, "close");
+  const native = openSampler("native", 2);
+  const baseline = openSampler("legacy", 2);
+  try {
+    const family = (await captureFamilies([root.pid!], 1))[0]!;
+    const ready = once(root.stdout, "data");
+    root.stdin.write("start");
+    await ready;
+    await native.read(family);
+    await expect(native.read(family)).rejects.toThrow(
+      "Persistent native wrapper",
+    );
+    const first = await baseline.read(family);
+    expect(first.bytes).toHaveLength(family.length);
+    const second = await baseline.read(family);
+    expect(second.bytes.length).toBeGreaterThan(family.length);
+    expect(second.bytes[family.length]).toBeGreaterThan(0);
+    expect(second.cpuMs).toBeGreaterThanOrEqual(first.cpuMs);
+    const exited = once(root.stdout, "data");
+    root.stdin.write("stop");
+    await exited;
+    await expect(baseline.read(family)).rejects.toThrow("missing");
+  } finally {
+    root.stdin.end();
+    await closed;
+    native.close();
+    baseline.close();
   }
 });

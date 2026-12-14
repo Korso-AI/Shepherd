@@ -115,11 +115,17 @@ async function unixCpu(pids: number[], family: ProcessRow[]) {
   }, 0);
 }
 
-/** Read the complete pinned family. Helpers born after capture are counted separately. */
-export function openSampler() {
+/** Track late descendants by process identity so recycled PIDs never look persistent. */
+export function openSampler(
+  kind: "native" | "legacy" = "legacy",
+  persistence = 5,
+) {
+  let seen = new Map<string, number>();
+  const pinned: ProcessRow[] = [];
   const stream = process.platform === "win32" ? windowsStream() : undefined;
   return {
-    async read(expected: ProcessRow[]) {
+    async read(initial: ProcessRow[]) {
+      const expected = [...initial, ...pinned];
       const snapshot = await stream?.read();
       const rows = snapshot ?? (await processInventory());
       const roots = expected
@@ -131,6 +137,22 @@ export function openSampler() {
         matchingProcesses(expected, family).length !== expected.length
       )
         throw new Error("Sample missing launcher, client or daemon identity");
+      const known = new Set(expected.map((row) => row.pid));
+      const current = new Map<string, number>();
+      for (const row of family) {
+        if (known.has(row.pid)) continue;
+        const key = row.pid + ":" + row.start;
+        const observations = (seen.get(key) ?? 0) + 1;
+        if (observations < persistence) {
+          current.set(key, observations);
+          continue;
+        }
+        if (kind === "native")
+          throw new Error("Persistent native wrapper detected");
+        pinned.push(row);
+        expected.push(row);
+      }
+      seen = current;
       const pids = expected.map((row) => row.pid);
       const readings = new Map(snapshot?.map((row) => [row.pid, row]));
       const bytes = snapshot
