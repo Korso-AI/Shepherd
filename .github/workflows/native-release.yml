@@ -84,6 +84,7 @@ jobs:
           node --import tsx tools/team/artifacts.ts verify "$FILE" "$VERSION"
           npx vitest run --config vitest.native.config.ts tools/team/artifacts.test.ts tools/team/measure.test.ts
       - name: Compare against the published npm launchers
+        id: measure
         run: |
           for kind in legacy native; do
             status=0
@@ -93,6 +94,17 @@ jobs:
             if [ "$status" != 0 ]; then exit "$status"; fi
           done
           node --import tsx tools/team/artifacts.ts gate "$FILE" "$VERSION"
+      # Keep the exact signed input for reproducing collector failures. Only
+      # staged-* artifacts have passed the release checks.
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.measure.outcome == 'failure'
+        with:
+          name: candidate-${{ matrix.target }}
+          retention-days: 3
+          path: |
+            ${{ env.FILE }}
+            ${{ env.FILE }}.manifest.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

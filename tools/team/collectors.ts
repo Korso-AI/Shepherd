@@ -49,13 +49,16 @@ export async function assertFixtureProcessesExited(
   }
 }
 
+export const intelMac = process.platform === "darwin" && process.arch === "x64";
 const metrics = {
   win32: "Windows WorkingSetPrivate",
   linux: "Linux smaps_rollup Private_Clean + Private_Dirty + Private_Hugetlb",
-  darwin: "macOS proc_regioninfo private resident pages",
+  darwin: intelMac
+    ? "macOS ri_phys_footprint"
+    : "macOS proc_regioninfo private resident pages",
 } as const;
 
-/** The platform's private resident memory metric. */
+/** The platform's per-second memory metric. */
 export function memoryMetric(): string {
   const metric = metrics[process.platform as keyof typeof metrics];
   if (!metric) throw new Error("Unsupported private memory platform");
@@ -212,20 +215,26 @@ const darwinSource = String.raw`
 #include <stdlib.h>
 #include <string.h>
 #include <sys/proc_info.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 static uint64_t start_time(struct proc_bsdinfo *info) {
   return info->pbi_start_tvsec * 1000000 + info->pbi_start_tvusec;
 }
 
-static int sample(int pid, uint64_t expected) {
+static int sample(int pid, uint64_t expected, int footprint) {
   struct proc_bsdinfo before, after;
   struct proc_regioninfo region;
   uint64_t address = 0, pages = 0;
   if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &before, sizeof(before)) != sizeof(before)
       || start_time(&before) != expected)
     return 1;
-  for (;;) {
+  uint64_t bytes = 0;
+  if (footprint) {
+    struct rusage_info_v2 usage;
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&usage) != 0) return 1;
+    bytes = usage.ri_phys_footprint;
+  } else for (;;) {
     errno = 0;
     int size = proc_pidinfo(pid, PROC_PIDREGIONINFO, address, &region, sizeof(region));
     if (size <= 0 && address && (errno == EINVAL || errno == ENOENT)) break;
@@ -237,7 +246,8 @@ static int sample(int pid, uint64_t expected) {
   if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &after, sizeof(after)) != sizeof(after)
       || start_time(&after) != expected)
     return 1;
-  printf("%d %" PRIu64 "\n", pid, pages * (uint64_t)getpagesize());
+  if (!footprint) bytes = pages * (uint64_t)getpagesize();
+  printf("%d %" PRIu64 "\n", pid, bytes);
   return 0;
 }
 
@@ -250,8 +260,8 @@ int main(int argc, char **argv) {
         printf("%d %u %" PRIu64 "\n", pid, info.pbi_ppid, start_time(&info));
     }
   } else {
-    for (int i = 1; i + 1 < argc; i += 2)
-      if (sample(atoi(argv[i]), strtoull(argv[i + 1], NULL, 10))) return 1;
+    for (int i = 2; i + 1 < argc; i += 2)
+      if (sample(atoi(argv[i]), strtoull(argv[i + 1], NULL, 10), strcmp(argv[1], "footprint") == 0)) return 1;
   }
   return 0;
 }
@@ -275,7 +285,11 @@ async function compileDarwinHelper(): Promise<string> {
 
 async function darwinRun(args: string[]): Promise<string[][]> {
   darwinHelper ??= compileDarwinHelper();
-  const { stdout } = await run(await darwinHelper, args, options);
+  const { stdout } = await run(
+    await darwinHelper,
+    args,
+    args[0] === "pages" ? { ...options, timeout: 60000 } : options,
+  );
   return stdout
     .split("\n")
     .filter(Boolean)
@@ -305,10 +319,12 @@ async function unixIdentities(pids: number[]): Promise<Map<number, Identity>> {
 async function darwinBytes(
   pids: number[],
   starts: Map<number, string>,
+  footprint: boolean,
 ): Promise<Map<number, number>> {
-  const rows = await darwinRun(
-    pids.flatMap((pid) => [String(pid), starts.get(pid)!]),
-  );
+  const rows = await darwinRun([
+    footprint ? "footprint" : "pages",
+    ...pids.flatMap((pid) => [String(pid), starts.get(pid)!]),
+  ]);
   return new Map(rows.map(([pid, bytes]) => [Number(pid), Number(bytes)]));
 }
 
@@ -316,6 +332,7 @@ async function darwinBytes(
 export async function collect(
   pids: number[],
   inventory?: ProcessRow[],
+  footprint = false,
 ): Promise<number[]> {
   memoryMetric();
   const unique = [...new Set(pids)];
@@ -339,7 +356,7 @@ export async function collect(
     process.platform === "win32"
       ? await windowsBytes(unique)
       : process.platform === "darwin"
-        ? await darwinBytes(unique, before)
+        ? await darwinBytes(unique, before, footprint)
         : new Map(
             await Promise.all(
               unique.map(
