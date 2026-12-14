@@ -11,10 +11,12 @@ const options = {
   windowsHide: true,
 };
 
-const processRow = z.object({
+/** Identity fields shared by the process inventory and Windows performance snapshot. */
+export const processRow = z.object({
   pid: z.number().int().positive(),
   parent: z.number().int().nonnegative(),
   start: z.string().regex(/^\d+$/),
+  cpuTicks: z.number().int().nonnegative().optional(),
   command: z.string().nullable(),
   executable: z.string().nullable(),
 });
@@ -106,6 +108,7 @@ export async function processInventory(): Promise<ProcessRow[]> {
           processRow.parse({
             ...row,
             start: identity.start,
+            cpuTicks: identity.cpuTicks,
             executable: null,
           }),
         ]
@@ -137,13 +140,19 @@ export async function daemonPids(
     .map(({ pid }) => pid);
 }
 
-type Identity = { parent: number; start: string };
+type Identity = { parent: number; start: string; cpuTicks?: number };
 
 async function linuxIdentity(pid: number): Promise<Identity | undefined> {
   try {
     const data = await readFile(`/proc/${pid}/stat`, "utf8");
     const fields = data.slice(data.lastIndexOf(")") + 2).split(" ");
-    return { parent: Number(fields[1]), start: fields[19]! };
+    // stat starts here at field 3. Count user and system time (14/15)
+    // for this process only, excluding waited-for children.
+    return {
+      parent: Number(fields[1]),
+      start: fields[19]!,
+      cpuTicks: Number(fields[11]) + Number(fields[12]),
+    };
   } catch (error) {
     if (
       error instanceof Error &&

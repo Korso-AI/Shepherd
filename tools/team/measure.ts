@@ -1,42 +1,43 @@
 import { spawn, execFile } from "node:child_process";
-import { createHash, randomUUID, randomInt } from "node:crypto";
-import { createServer } from "node:http";
+import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism, release, tmpdir } from "node:os";
 import {
   readFile,
-  chmod,
-  copyFile,
   mkdir,
   mkdtemp,
   realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { openSampler } from "./sampler.js";
 import {
-  collect,
+  fixtureHub,
+  legacyVersion,
+  npxCommand,
+  prepare,
+  type Command,
+} from "./benchmarkFixture.js";
+import {
   daemonPids,
-  matchingProcesses,
   memoryMetric,
   processInventory,
-  processFamily,
   closePeers,
   captureFamilies,
   type ProcessRow,
 } from "./collectors.js";
-import { fixtureEnvironment, readFrame } from "./peer.js";
+import { fixtureEnvironment, readFrame, toolResult } from "./peer.js";
 
 const run = promisify(execFile);
 const sizes = [1, 8, 32, 64];
-const legacyVersion = "0.11.4";
 const heartbeatMs = 60_000;
 const quickWarmupMs = 3000;
-const intervalMs = 5_000;
+const intervalMs = 1000;
 const windowMs = 300_000;
 const waveSize = 4;
 const mib = 1024 ** 2;
@@ -63,93 +64,6 @@ export function summarize(samples: number[][]): {
   const left = totals[Math.floor((totals.length - 1) / 2)]!;
   const right = totals[Math.floor(totals.length / 2)]!;
   return { medianMiB: (left + right) / 2 / mib, peakMiB: totals.at(-1)! / mib };
-}
-
-const sessionBody = z.object({ sessionId: z.string().uuid() });
-
-async function fixtureHub(credential: string) {
-  const sessions = new Map<string, number>();
-  let joins = 0;
-  const server = createServer(async (request, response) => {
-    response.setHeader("Content-Type", "application/json");
-    const reply = (status: number, body: object) => {
-      response.writeHead(status);
-      response.end(JSON.stringify(body));
-    };
-    if (request.headers.authorization !== "Bearer " + credential)
-      return reply(401, {});
-    try {
-      const chunks = [];
-      for await (const chunk of request) chunks.push(chunk);
-      const body: unknown = JSON.parse(Buffer.concat(chunks).toString());
-      if (request.url === "/join") {
-        if (
-          !z
-            .object({
-              workspace: z.literal("memory"),
-              human: z.string().min(1),
-            })
-            .safeParse(body).success
-        ) {
-          return reply(400, {});
-        }
-        const sessionId = randomUUID();
-        sessions.set(sessionId, 0);
-        return reply(200, { agentName: "fixture-" + ++joins, sessionId });
-      }
-      const { sessionId } = sessionBody.parse(body);
-      const beats = sessions.get(sessionId);
-      if (beats === undefined) return reply(404, {});
-      if (request.url === "/heartbeat") {
-        sessions.set(sessionId, beats + 1);
-        return reply(200, { ok: true, announcements: [] });
-      }
-      if (request.url === "/leave") {
-        sessions.delete(sessionId);
-        return reply(200, { ok: true });
-      }
-      return reply(404, {});
-    } catch {
-      return reply(400, {});
-    }
-  });
-  await new Promise<void>((ready, fail) => {
-    server.once("error", fail);
-    server.listen(0, "127.0.0.1", ready);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string")
-    throw new Error("Fixture hub has no port");
-  return {
-    origin: "http://127.0.0.1:" + address.port,
-    connected(count: number, beats: number) {
-      return (
-        sessions.size === count &&
-        [...sessions.values()].every((value) => value >= beats)
-      );
-    },
-    close() {
-      server.close();
-      server.closeAllConnections();
-    },
-    reset() {
-      sessions.clear();
-    },
-  };
-}
-
-type Command = { file: string; args: string[] };
-
-function npxCommand(command: string[]): Command {
-  const args = [
-    "--yes",
-    "--package=@korso/shepherd@" + legacyVersion,
-    "--",
-    ...command,
-  ];
-  return windows
-    ? { file: "cmd.exe", args: ["/d", "/c", "npx.cmd", ...args] }
-    : { file: "npx", args };
 }
 
 function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
@@ -195,6 +109,7 @@ function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
         ? child.pid
         : undefined;
     },
+    request,
     async initialize(legacy: boolean) {
       const info = z
         .object({ serverInfo: z.object({ version: z.string() }) })
@@ -250,71 +165,153 @@ type Run = {
   quick: boolean;
 };
 
-async function collectRun(
-  run: Run,
-  peers: number[],
-  families: ProcessRow[][],
-  observed: Map<number, ProcessRow>,
-) {
+async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
   const count = peers.length;
   const samples: number[][] = [];
-  const processCounts: number[] = [];
-  let rejectedSamples = 0;
-  const start = performance.now();
-  const sampleCount = run.quick ? 2 : windowMs / intervalMs;
-  const expected = families.flat();
-  let daemon: ProcessRow | undefined;
-  for (let index = 0; index < sampleCount; index++) {
-    await delay(
-      Math.max(
-        0,
-        start + index * (run.quick ? 1000 : intervalMs) - performance.now(),
-      ),
-    );
-    if (!run.hub.connected(count, run.quick ? 0 : 2))
-      throw new Error("Fixture hub lost an active MCP session");
+  const expected = [
+    ...new Map(families.flat().map((row) => [row.pid, row])).values(),
+  ];
+  if (run.nativePath) {
     const rows = await processInventory();
-    const detached = run.nativePath
-      ? await daemonPids(run.nativePath, rows)
-      : [];
-    if (run.nativePath && detached.length !== 1)
-      throw new Error("Expected one benchmark daemon");
-    if (detached.length && !daemon) {
-      daemon = rows.find(({ pid }) => pid === detached[0])!;
-      expected.push(daemon);
-    }
-    const relayTargets = processFamily(rows, peers);
-    const targets = detached.length
-      ? processFamily(rows, [...peers, ...detached])
-      : relayTargets;
-    if (matchingProcesses(expected, targets).length !== expected.length)
-      throw new Error(
-        "The sample tree is missing an expected launcher, client or daemon identity",
-      );
-    for (const row of relayTargets) observed.set(row.pid, row);
-    try {
-      samples.push(
-        await collect(
-          targets.map(({ pid }) => pid),
-          rows,
-        ),
-      );
-      processCounts.push(targets.length);
-    } catch (error) {
-      if (run.quick) throw error;
-      rejectedSamples++;
-    }
+    const detached = await daemonPids(run.nativePath, rows);
+    if (detached.length !== 1) throw new Error("Expected one benchmark daemon");
+    if (!expected.some((row) => row.pid === detached[0]))
+      expected.push(rows.find((row) => row.pid === detached[0])!);
+    // Windows may allocate a console host for each relay. Include its
+    // footprint while refusing Node, npm and shell wrappers.
+    const required = new Set([...peers, ...detached]);
+    if (
+      expected.some(
+        (row) =>
+          !required.has(row.pid) &&
+          !(
+            windows &&
+            row.executable?.toLowerCase() ===
+              join(
+                process.env.SystemRoot!,
+                "System32",
+                "conhost.exe",
+              ).toLowerCase()
+          ),
+      )
+    )
+      throw new Error("Persistent native wrappers detected");
   }
-  if (samples.length < sampleCount * 0.9)
-    throw new Error("Too many incomplete private memory samples");
-  return { ...summarize(samples), rejectedSamples, processCounts, samples };
+  const sampler = openSampler();
+  const offsetsMs: number[] = [];
+  const transientCounts: number[] = [];
+  try {
+    const initial = await sampler.read(expected);
+    const start = performance.now();
+    let cpuMs = 0;
+    for (
+      let index = 1;
+      index <= (run.quick ? 2 : windowMs / intervalMs);
+      index++
+    ) {
+      await delay(Math.max(0, start + index * intervalMs - performance.now()));
+      if (!run.hub.connected(count, run.quick ? 0 : 2))
+        throw new Error("Fixture hub lost an active MCP session");
+      const sample = await sampler.read(expected);
+      offsetsMs.push(performance.now() - start);
+      samples.push(sample.bytes);
+      transientCounts.push(sample.transients);
+      cpuMs = sample.cpuMs - initial.cpuMs;
+    }
+    return {
+      ...summarize(samples),
+      cpuMs,
+      offsetsMs,
+      transientCounts,
+      processCounts: samples.map((s) => s.length),
+      samples,
+    };
+  } finally {
+    sampler.close();
+  }
+}
+
+async function bursts(fixture: Run, peers: ReturnType<typeof launch>[]) {
+  const group = peers.slice(0, waveSize);
+  const latencyMs = await Promise.all(
+    peers.map(async (peer) => {
+      const start = performance.now();
+      await peer.request(3, "tools/list");
+      return performance.now() - start;
+    }),
+  );
+  const path = join(fixture.cwd, "burst.txt");
+  await writeFile(path, "fixture");
+  const before = fixture.hub.reports();
+  const start = performance.now();
+  try {
+    await Promise.all(
+      group.map(async (peer) => {
+        const result = toolResult.parse(
+          await peer.request(4, "tools/call", { name: "sync", arguments: {} }),
+        );
+        if (result.isError) throw new Error("Git sync call failed");
+      }),
+    );
+  } finally {
+    await rm(path);
+  }
+  const gitBurstMs = performance.now() - start;
+  const gitReports = fixture.hub.reports() - before;
+  if (gitReports !== group.length)
+    throw new Error("Missing Git change reports");
+  const hook = fixture.nativePath
+    ? { file: fixture.nativePath, args: ["inbox-hook", "codex"] }
+    : npxCommand(["shepherd-inbox-hook", "codex"]);
+  const hookStart = performance.now();
+  await Promise.all(
+    group.map(() => {
+      const task = run(hook.file, hook.args, {
+        cwd: fixture.cwd,
+        env: fixture.env,
+        windowsHide: true,
+        timeout: 30000,
+      });
+      task.child.stdin!.end(
+        JSON.stringify({ cwd: fixture.cwd, hook_event_name: "PreToolUse" }),
+      );
+      return task;
+    }),
+  );
+  return {
+    latencyMs,
+    burstSize: group.length,
+    gitBurstMs,
+    gitReports,
+    hookBurstMs: performance.now() - hookStart,
+  };
+}
+
+async function churn(run: Run) {
+  const churnMs: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const start = performance.now();
+    const peer = launch(run.command, run.cwd, {
+      ...run.env,
+      HUMAN: "churn-" + i,
+    });
+    try {
+      await peer.initialize(!run.nativePath);
+    } finally {
+      await peer.close();
+    }
+    churnMs.push(performance.now() - start);
+  }
+  return churnMs;
 }
 
 async function measureSize(run: Run, count: number) {
   const peers: ReturnType<typeof launch>[] = [];
   const observed = new Map<number, ProcessRow>();
   try {
+    const launchStart = performance.now();
     for (let start = 0; start < count; start += waveSize) {
+      if (count === 64 && start === 32) await delay(50_000);
       const wave = Array.from(
         { length: Math.min(waveSize, count - start) },
         (_, offset) =>
@@ -330,6 +327,8 @@ async function measureSize(run: Run, count: number) {
       () => run.hub.connected(count, 0),
       "Clients did not all connect to the fixture hub",
     );
+    const startupMs = performance.now() - launchStart;
+    const active = await bursts(run, peers);
     await delay(quickWarmupMs);
     const pids = peers.map(({ pid }) => {
       if (!pid) throw new Error("Benchmark launcher has no PID");
@@ -345,69 +344,20 @@ async function measureSize(run: Run, count: number) {
         heartbeatMs,
       );
     }
+    const idle = await collectRun(run, pids, families);
+    await Promise.all(peers.splice(0).map((peer) => peer.close()));
+    // Let the same token replenish after a capacity run and its leave burst.
+    if (count >= 32) await delay(12000);
     return {
       agents: count,
-      ...(await collectRun(run, pids, families, observed)),
+      startupMs,
+      ...active,
+      ...idle,
+      churnMs: await churn(run),
     };
   } finally {
     await closePeers(peers, observed, run.nativePath);
   }
-}
-
-async function prepare(
-  kind: "legacy" | "native",
-  root: string,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-) {
-  await run("git", ["init", "-qb", "main"], { cwd, env });
-  await writeFile(
-    join(cwd, ".shepherd"),
-    JSON.stringify({ workspace: "memory" }),
-  );
-  await run("git", ["add", ".shepherd"], { cwd, env });
-  await run(
-    "git",
-    [
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "commit",
-      "-qm",
-      "memory fixture",
-    ],
-    { cwd, env },
-  );
-  await run("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], {
-    cwd,
-    env,
-  });
-  if (kind === "native") {
-    const binary = process.env.SHEPHERD_NATIVE_BIN;
-    if (!binary || !isAbsolute(binary))
-      throw new Error(
-        "Set SHEPHERD_NATIVE_BIN to the absolute release executable path",
-      );
-    const nativePath = join(root, windows ? "shepherd.exe" : "shepherd");
-    await copyFile(binary, nativePath);
-    await chmod(nativePath, 0o700);
-    env.SHEPHERD_GENERATION = String(randomInt(1, 65_536));
-    return { command: { file: nativePath, args: ["mcp"] }, nativePath };
-  }
-  env.npm_config_cache = join(root, "npm-cache");
-  env.npm_config_userconfig = join(root, "user-npmrc");
-  env.npm_config_globalconfig = join(root, "global-npmrc");
-  env.npm_config_registry = "https://registry.npmjs.org";
-  const warm = npxCommand(["node", "--version"]);
-  await run(warm.file, warm.args, {
-    cwd,
-    env,
-    timeout: 180_000,
-    windowsHide: true,
-  });
-  env.npm_config_offline = "true";
-  return { command: npxCommand(["shepherd-mcp"]), nativePath: undefined };
 }
 
 async function main() {
@@ -462,7 +412,7 @@ async function main() {
       legacyPackage:
         kind === "legacy" ? "@korso/shepherd@" + legacyVersion : undefined,
       warmupMs: quick ? quickWarmupMs : quickWarmupMs + 2 * heartbeatMs,
-      windowMs: quick ? 1000 : windowMs,
+      windowMs: quick ? 2000 : windowMs,
       intervalMs: quick ? 1000 : intervalMs,
       waveSize,
       cases,

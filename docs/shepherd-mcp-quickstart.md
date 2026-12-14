@@ -14,6 +14,35 @@ or you deploy one first: see
 
 > Full reference: [`packages/mcp-server/README.md`](../packages/mcp-server/README.md)
 
+## Native pilot
+
+Follow the npm instructions below for normal setup and on unsupported platforms.
+Pilot builds target `win32-x64`, `darwin-x64`, `darwin-arm64`, `linux-x64` and
+`linux-arm64`. Only use a [reviewed staging build](../README.md#native-release-staging).
+
+1. Get the approved version and Ed25519 public key independently of the download.
+   In a trusted checkout with Node 22 and `npm ci`, set `SHEPHERD_RELEASE_PUBLIC_KEY`
+   to the public PEM. Keep the executable and its adjacent `.manifest.json` in a
+   private directory with their original filenames. Verify before running anything.
+   For example, for a Linux x64 build of version 0.1.0 run
+   `node --import tsx tools/team/artifacts.ts verify ./shepherd-0.1.0-linux-x64 0.1.0`.
+   Substitute the approved version and platform, including `.exe` on Windows.
+   Stop on any error. On Unix, grant the verified file execute permission with
+   `chmod u+x`.
+2. Run the verified file by path with `install codex` or select one or more of
+   `codex`, `claude`, `cursor`, `pi`. Use the same command with the next verified
+   file to upgrade. Keep your hub and token settings and review reported conflicts
+   with custom commands or hooks. Save the printed restore ID. Protect
+   `~/.shepherd/backups` because previous settings may contain credentials.
+3. Start a new agent in a linked repository. Confirm that its MCP command points
+   directly to the versioned executable under `~/.shepherd/bin` with argument
+   `mcp`. Call `sync` and check a teammate's announcement. Existing sessions use
+   their original launchers until they exit normally.
+4. To roll back, run the verified executable by path with
+   `install --restore <ID>`. If settings changed after migration, preserve the
+   edits and reconcile the conflicting entries before retrying. Start a fresh
+   agent and check the previous launcher and `sync`. Leave running agents alone.
+
 ## Your hub
 
 |                |                                                                      |

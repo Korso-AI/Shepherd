@@ -1,3 +1,4 @@
+import { openSampler } from "./sampler.js";
 import { expect, it } from "vitest";
 import {
   collect,
@@ -102,4 +103,33 @@ it("excludes a reparented process even when its identity is still in inventory",
     { pid: 2, parent: 0, start: "2" },
   ].map((row) => ({ ...row, command: null, executable: null }));
   expect(matchingProcesses(rows, processFamily(rows, [1]))).toEqual([rows[0]]);
+});
+
+it("samples stable identities repeatedly with CPU and memory", async () => {
+  const row = (await processInventory()).find((r) => r.pid === process.pid)!;
+  const sampler = openSampler();
+  try {
+    const first = await sampler.read([row]);
+    const helper = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: ["pipe", "ignore", "ignore"],
+      windowsHide: true,
+    });
+    const closed = once(helper, "close");
+    try {
+      const during = await sampler.read([row]);
+      expect(during.transients).toBeGreaterThanOrEqual(1);
+      expect(during.bytes).toHaveLength(1);
+    } finally {
+      helper.stdin!.end();
+      await closed;
+    }
+    const second = await sampler.read([row]);
+    expect(first.bytes[0]).toBeGreaterThan(0);
+    expect(second.cpuMs).toBeGreaterThanOrEqual(first.cpuMs);
+    await expect(sampler.read([{ ...row, start: "0" }])).rejects.toThrow(
+      "missing",
+    );
+  } finally {
+    sampler.close();
+  }
 });
