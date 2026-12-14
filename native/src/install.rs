@@ -173,6 +173,17 @@ impl Plan<'_> {
         let server = servers.entry("shepherd").or_insert(json!({}));
         server["command"] = json!(self.bin);
         server["args"] = json!(["mcp"]);
+        if self.client != "claude" {
+            server
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .entry("env")
+                .or_insert(json!({}))
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .entry("PROGRAM")
+                .or_insert(json!(self.client));
+        }
         pretty(&doc)
     }
     fn fresh(&self) -> io::Result<bool> {

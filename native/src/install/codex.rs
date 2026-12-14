@@ -26,6 +26,16 @@ impl Plan<'_> {
         let Some(argv) = group.get("command").and_then(Item::as_array) else {
             return false;
         };
+        // Removing the command would also remove comments on its key or value.
+        if argv.to_string().contains('#')
+            || group
+                .key("command")
+                .and_then(|k| k.leaf_decor().prefix())
+                .and_then(|p| p.as_str())
+                .is_some_and(|p| p.contains('#'))
+        {
+            return false;
+        }
         let script = self.home.join(".shepherd/hooks/shepherd-inbox-hook.mjs");
         let args = argv
             .iter()
@@ -82,6 +92,18 @@ impl Plan<'_> {
             self.conflict("custom MCP command");
             return Ok(raw.into());
         }
+        if server
+            .get("args")
+            .and_then(Item::as_array)
+            .is_some_and(|argv| {
+                let mut content = argv.clone();
+                content.decor_mut().clear();
+                content.to_string().contains('#')
+            })
+        {
+            self.conflict("commented MCP arguments");
+            return Ok(raw.into());
+        }
         self.upgrading = native(
             server.get("command").and_then(Item::as_str).unwrap_or(""),
             &self.bin,
@@ -91,6 +113,13 @@ impl Plan<'_> {
             .and_then(|e| e.get("SHEPHERD_NO_AUTO_HOOKS"))
             .and_then(Item::as_str)
             == Some("1");
+        server
+            .entry("env")
+            .or_insert(value(toml_edit::InlineTable::new()))
+            .as_table_like_mut()
+            .ok_or_else(invalid)?
+            .entry("PROGRAM")
+            .or_insert(value("codex"));
         set(
             server.entry("command").or_insert(Item::None),
             value(&self.bin),
@@ -114,7 +143,8 @@ impl Plan<'_> {
     fn codex_hooks(&mut self, mut doc: DocumentMut, raw: &str) -> io::Result<String> {
         let events = ["UserPromptSubmit", "SessionStart", "PreToolUse"];
         let mut found = false;
-        let mut legacy = false;
+        let mut custom = false;
+
         for event in events {
             if let Some(items) = doc
                 .get_mut("hooks")
@@ -122,26 +152,42 @@ impl Plan<'_> {
                 .and_then(Item::as_array_of_tables_mut)
             {
                 for group in items.iter_mut() {
-                    if event == "UserPromptSubmit" && self.convert_legacy(group) {
-                        legacy = true;
-                        continue;
-                    }
                     if let Some(handlers) = group
                         .get_mut("hooks")
                         .and_then(Item::as_array_of_tables_mut)
                     {
                         for handler in handlers.iter_mut() {
-                            if let Some(cmd) = handler.get_mut("command")
-                                && cmd.as_str().is_some_and(|c| self.owned(c))
-                            {
+                            let Some(cmd) = handler.get_mut("command") else {
+                                continue;
+                            };
+                            let Some(text) = cmd.as_str() else { continue };
+                            if self.owned(text) {
                                 set(cmd, value(&self.hook));
                                 found = true;
+                            } else if text.contains("shepherd-inbox-hook")
+                                || text.contains("inbox-hook ")
+                            {
+                                custom = true;
                             }
                         }
                     }
                 }
             }
         }
+        if custom {
+            self.conflict("custom hook");
+            if !found {
+                return Ok(doc.to_string());
+            }
+        }
+        // npm appends canonical handlers alongside the original dormant group.
+        // Only promote an old command if it is the sole Shepherd installation.
+        let legacy = !found
+            && doc
+                .get_mut("hooks")
+                .and_then(|h| h.get_mut("UserPromptSubmit"))
+                .and_then(Item::as_array_of_tables_mut)
+                .is_some_and(|groups| groups.iter_mut().any(|g| self.convert_legacy(g)));
         if !found && !legacy {
             if raw.contains("shepherd-inbox-hook") || raw.contains("inbox-hook ") {
                 self.conflict("custom hook");
