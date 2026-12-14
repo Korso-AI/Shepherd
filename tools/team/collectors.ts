@@ -14,13 +14,53 @@ const options = {
 const processRow = z.object({
   pid: z.number().int().positive(),
   parent: z.number().int().nonnegative(),
-  start: z.string().min(1),
+  start: z.string().regex(/^\d+$/),
   command: z.string().nullable(),
   executable: z.string().nullable(),
 });
 
 /** A process identity and the metadata needed to select its benchmark family. */
 export type ProcessRow = z.infer<typeof processRow>;
+
+/** PID and OS creation time together identify an instance in one benchmark run. */
+export type ProcessIdentity = Pick<ProcessRow, "pid" | "start">;
+
+/** Return recorded processes whose exact identities still exist. */
+export function matchingProcesses(
+  expected: ProcessIdentity[],
+  inventory: ProcessIdentity[],
+): ProcessIdentity[] {
+  const starts = new Map(inventory.map(({ pid, start }) => [pid, start]));
+  return expected.filter(({ pid, start }) => starts.get(pid) === start);
+}
+
+/** Kill only surviving processes already observed in the fixture launch family. */
+export async function terminateFixtureProcesses(expected: ProcessIdentity[]) {
+  if (!expected.length) return;
+  const survivors = matchingProcesses(expected, await processInventory());
+  if (!survivors.length) return;
+  for (const { pid } of survivors) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (error) {
+      if (!(
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ESRCH"
+      ))
+        throw error;
+    }
+  }
+  const deadline = performance.now() + 4000;
+  while (matchingProcesses(survivors, await processInventory()).length) {
+    if (performance.now() >= deadline) {
+      throw new Error(
+        "A benchmark launch descendant remained alive after termination",
+      );
+    }
+    await delay(100);
+  }
+}
 
 const metrics = {
   win32: "Windows WorkingSetPrivate",
@@ -64,24 +104,23 @@ export async function processInventory(): Promise<ProcessRow[]> {
   }
   const { stdout } = await run(
     "ps",
-    ["-ww", "-axo", "pid=,ppid=,lstart=,args="],
-    {
-      ...options,
-      env: { ...process.env, LC_ALL: "C" },
-    },
+    ["-ww", "-axo", "pid=,ppid=,args="],
+    options,
   );
-  return stdout.split("\n").flatMap((line) => {
-    const row =
-      /^\s*(\d+)\s+(\d+)\s+(\w+ +\w+ +\d+ +\d+:\d+:\d+ +\d+)\s+(.*)$/.exec(
-        line,
-      );
+  const rows = stdout.split("\n").flatMap((line) => {
+    const row = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     return row
+      ? [{ pid: Number(row[1]), parent: Number(row[2]), command: row[3] }]
+      : [];
+  });
+  const identities = await unixIdentities(rows.map(({ pid }) => pid));
+  return rows.flatMap((row) => {
+    const identity = identities.get(row.pid);
+    return identity?.parent === row.parent
       ? [
           processRow.parse({
-            pid: Number(row[1]),
-            parent: Number(row[2]),
-            start: row[3],
-            command: row[4],
+            ...row,
+            start: identity.start,
             executable: null,
           }),
         ]
@@ -113,17 +152,35 @@ export async function daemonPids(
     .map(({ pid }) => pid);
 }
 
-async function linuxBytes(pid: number): Promise<number> {
-  const stat = async () => {
+type Identity = { parent: number; start: string };
+
+async function linuxIdentity(pid: number): Promise<Identity | undefined> {
+  try {
     const data = await readFile(`/proc/${pid}/stat`, "utf8");
-    return data.slice(data.lastIndexOf(")") + 2).split(" ")[19];
-  };
-  const start = await stat();
+    const fields = data.slice(data.lastIndexOf(")") + 2).split(" ");
+    return { parent: Number(fields[1]), start: fields[19]! };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" ||
+        error.code === "ESRCH" ||
+        error.code === "EACCES")
+    )
+      return undefined;
+    throw error;
+  }
+}
+
+async function linuxBytes(pid: number, start: string): Promise<number> {
+  if ((await linuxIdentity(pid))?.start !== start) {
+    throw new Error(`Incomplete private memory sample for PID ${pid}`);
+  }
   const rollup = await readFile(`/proc/${pid}/smaps_rollup`, "utf8");
   const clean = /^Private_Clean:\s+(\d+) kB$/m.exec(rollup);
   const dirty = /^Private_Dirty:\s+(\d+) kB$/m.exec(rollup);
   const huge = /^Private_Hugetlb:\s+(\d+) kB$/m.exec(rollup);
-  if (!clean || !dirty || !start || start !== (await stat())) {
+  if (!clean || !dirty || start !== (await linuxIdentity(pid))?.start) {
     throw new Error(`Incomplete private memory sample for PID ${pid}`);
   }
   return (Number(clean[1]) + Number(dirty[1]) + Number(huge?.[1] ?? 0)) * 1024;
@@ -159,14 +216,20 @@ const darwinSource = String.raw`
 #include <libproc.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/proc_info.h>
 #include <unistd.h>
 
-static int sample(int pid) {
+static uint64_t start_time(struct proc_bsdinfo *info) {
+  return info->pbi_start_tvsec * 1000000 + info->pbi_start_tvusec;
+}
+
+static int sample(int pid, uint64_t expected) {
   struct proc_bsdinfo before, after;
   struct proc_regioninfo region;
   uint64_t address = 0, pages = 0;
-  if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &before, sizeof(before)) != sizeof(before))
+  if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &before, sizeof(before)) != sizeof(before)
+      || start_time(&before) != expected)
     return 1;
   for (;;) {
     errno = 0;
@@ -178,16 +241,24 @@ static int sample(int pid) {
     address = region.pri_address + region.pri_size;
   }
   if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &after, sizeof(after)) != sizeof(after)
-      || before.pbi_start_tvsec != after.pbi_start_tvsec
-      || before.pbi_start_tvusec != after.pbi_start_tvusec)
+      || start_time(&after) != expected)
     return 1;
   printf("%d %" PRIu64 "\n", pid, pages * (uint64_t)getpagesize());
   return 0;
 }
 
 int main(int argc, char **argv) {
-  for (int i = 1; i < argc; i++)
-    if (sample(atoi(argv[i]))) return 1;
+  if (argc >= 2 && strcmp(argv[1], "identity") == 0) {
+    for (int i = 2; i < argc; i++) {
+      struct proc_bsdinfo info;
+      int pid = atoi(argv[i]);
+      if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == sizeof(info))
+        printf("%d %u %" PRIu64 "\n", pid, info.pbi_ppid, start_time(&info));
+    }
+  } else {
+    for (int i = 1; i + 1 < argc; i += 2)
+      if (sample(atoi(argv[i]), strtoull(argv[i + 1], NULL, 10))) return 1;
+  }
   return 0;
 }
 `;
@@ -208,18 +279,43 @@ async function compileDarwinHelper(): Promise<string> {
   return binary;
 }
 
-async function darwinBytes(pids: number[]): Promise<Map<number, number>> {
+async function darwinRun(args: string[]): Promise<string[][]> {
   darwinHelper ??= compileDarwinHelper();
-  const { stdout } = await run(await darwinHelper, pids.map(String), options);
-  return new Map(
-    stdout
-      .trim()
-      .split("\n")
-      .map((row) => {
-        const [pid, bytes] = row.split(" ").map(Number);
-        return [pid, bytes];
-      }),
+  const { stdout } = await run(await darwinHelper, args, options);
+  return stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((row) => row.split(" "));
+}
+
+async function unixIdentities(pids: number[]): Promise<Map<number, Identity>> {
+  if (process.platform === "darwin") {
+    const rows = await darwinRun(["identity", ...pids.map(String)]);
+    return new Map(
+      rows.map(([pid, parent, start]) => [
+        Number(pid),
+        { parent: Number(parent), start: start! },
+      ]),
+    );
+  }
+  const identities = await Promise.all(
+    pids.map(async (pid) => [pid, await linuxIdentity(pid)] as const),
   );
+  return new Map(
+    identities.flatMap(([pid, identity]) =>
+      identity ? [[pid, identity] as const] : [],
+    ),
+  );
+}
+
+async function darwinBytes(
+  pids: number[],
+  starts: Map<number, string>,
+): Promise<Map<number, number>> {
+  const rows = await darwinRun(
+    pids.flatMap((pid) => [String(pid), starts.get(pid)!]),
+  );
+  return new Map(rows.map(([pid, bytes]) => [Number(pid), Number(bytes)]));
 }
 
 /** Sample each requested PID once, rejecting a missing or replaced process. */
@@ -249,10 +345,13 @@ export async function collect(
     process.platform === "win32"
       ? await windowsBytes(unique)
       : process.platform === "darwin"
-        ? await darwinBytes(unique)
+        ? await darwinBytes(unique, before)
         : new Map(
             await Promise.all(
-              unique.map(async (pid) => [pid, await linuxBytes(pid)] as const),
+              unique.map(
+                async (pid) =>
+                  [pid, await linuxBytes(pid, before.get(pid)!)] as const,
+              ),
             ),
           );
   const after = new Map(
@@ -278,18 +377,12 @@ export function processFamily(
   roots: number[],
 ): ProcessRow[] {
   const selected = new Set(roots);
-  const starts = new Map(
-    rows.map((row) => [
-      row.pid,
-      process.platform === "win32" ? BigInt(row.start) : Date.parse(row.start),
-    ]),
-  );
+  const starts = new Map(rows.map((row) => [row.pid, BigInt(row.start)]));
   let previous = 0;
   while (previous !== selected.size) {
     previous = selected.size;
     for (const { pid, parent } of rows) {
       if (!selected.has(parent)) continue;
-      // Windows CIM timestamps are numeric .NET ticks; Unix ps prints a date.
       const parentStart = starts.get(parent);
       const childStart = starts.get(pid);
       if (
@@ -303,8 +396,7 @@ export function processFamily(
   return rows.filter((row) => selected.has(row.pid));
 }
 
-/** Wait for the fixture daemon to exit under its normal idle policy. */
-export async function waitForDaemonExit(path: string) {
+async function waitForDaemonExit(path: string) {
   // The binary resides in this run's private temporary directory.
   // Let it shut down under the same idle rule as a real installation.
   const deadline = performance.now() + 75_000;
@@ -313,4 +405,63 @@ export async function waitForDaemonExit(path: string) {
     await delay(1000);
   } while (performance.now() < deadline);
   throw new Error("The benchmark daemon did not drain its idle connections");
+}
+
+/** Record the stable launch family of each initialized fixture peer. */
+export async function captureFamilies(
+  roots: number[],
+  minimumSize: number,
+): Promise<ProcessRow[][]> {
+  const first = await processInventory();
+  // Ignore join-time Git helpers that finish before the benchmark starts.
+  await delay(500);
+  const next = await processInventory();
+  const launchers = roots.map((pid) => {
+    const current = processFamily(next, [pid]);
+    const stable = new Set(
+      matchingProcesses(current, processFamily(first, [pid])).map(
+        (row) => row.pid,
+      ),
+    );
+    return current.filter((row) => stable.has(row.pid));
+  });
+  for (const [index, family] of launchers.entries()) {
+    if (
+      !family.some(({ pid }) => pid === roots[index]) ||
+      family.length < minimumSize
+    ) {
+      throw new Error("Could not capture an initialized peer's launch family");
+    }
+  }
+  return launchers;
+}
+
+/** Close fixture peers with bounded waits and clean up confirmed survivors. */
+export async function closePeers(
+  peers: { activePid: number | undefined; close(): Promise<void> }[],
+  observed: Map<number, ProcessRow>,
+  nativePath?: string,
+) {
+  try {
+    const rows = await processInventory();
+    const inventory = new Map(rows.map(({ pid, start }) => [pid, start]));
+    const roots = peers.flatMap(({ activePid }) => {
+      const known =
+        activePid === undefined ? undefined : observed.get(activePid);
+      return activePid !== undefined &&
+        (!known || inventory.get(activePid) === known.start)
+        ? [activePid]
+        : [];
+    });
+    for (const row of processFamily(rows, roots)) {
+      observed.set(row.pid, row);
+    }
+  } finally {
+    try {
+      await Promise.all(peers.map((peer) => peer.close()));
+      await terminateFixtureProcesses([...observed.values()]);
+    } finally {
+      if (nativePath) await waitForDaemonExit(nativePath);
+    }
+  }
 }

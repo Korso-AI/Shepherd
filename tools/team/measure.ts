@@ -20,10 +20,12 @@ import { z } from "zod";
 import {
   collect,
   daemonPids,
+  matchingProcesses,
   memoryMetric,
   processInventory,
   processFamily,
-  waitForDaemonExit,
+  closePeers,
+  captureFamilies,
   type ProcessRow,
 } from "./collectors.js";
 import { fixtureEnvironment, readFrame } from "./peer.js";
@@ -187,6 +189,11 @@ function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
   }
   return {
     pid: child.pid,
+    get activePid() {
+      return child.exitCode === null && child.signalCode === null
+        ? child.pid
+        : undefined;
+    },
     async initialize(legacy: boolean) {
       const info = z
         .object({ serverInfo: z.object({ version: z.string() }) })
@@ -204,9 +211,18 @@ function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
     },
     async close() {
       child.stdin.end();
-      const kill = setTimeout(() => child.kill(), 4_000);
-      await closed;
-      clearTimeout(kill);
+      const timeout = new AbortController();
+      try {
+        await Promise.race([
+          closed,
+          delay(4000, undefined, { signal: timeout.signal }),
+        ]);
+      } finally {
+        timeout.abort();
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
     },
   };
 }
@@ -232,14 +248,20 @@ type Run = {
   quick: boolean;
 };
 
-async function collectRun(run: Run, peers: number[]) {
+async function collectRun(
+  run: Run,
+  peers: number[],
+  families: ProcessRow[][],
+  observed: Map<number, ProcessRow>,
+) {
   const count = peers.length;
   const samples: number[][] = [];
   const processCounts: number[] = [];
   let rejectedSamples = 0;
   const start = performance.now();
   const sampleCount = run.quick ? 2 : windowMs / intervalMs;
-  const stable = new Map<number, string>();
+  const expected = families.flat();
+  let daemon: ProcessRow | undefined;
   for (let index = 0; index < sampleCount; index++) {
     await delay(
       Math.max(
@@ -255,20 +277,21 @@ async function collectRun(run: Run, peers: number[]) {
       : [];
     if (run.nativePath && detached.length !== 1)
       throw new Error("Expected one benchmark daemon");
-    for (const pid of [...peers, ...detached]) {
-      const row = rows.find((candidate) => candidate.pid === pid);
-      if (!row || (stable.has(pid) && stable.get(pid) !== row.start)) {
-        throw new Error(
-          "A benchmark launcher or daemon exited or was replaced",
-        );
-      }
-      stable.set(pid, row.start);
+    if (detached.length && !daemon) {
+      daemon = rows.find(({ pid }) => pid === detached[0])!;
+      expected.push(daemon);
     }
-    if (stable.size !== count + (run.nativePath ? 1 : 0))
-      throw new Error("Benchmark daemon restarted");
-    const targets = processFamily(rows, [...peers, ...detached]);
-    if (!run.nativePath && targets.length < count * 2)
-      throw new Error("Legacy launch tree is missing its child clients");
+    if (matchingProcesses(expected, rows).length !== expected.length)
+      throw new Error(
+        "An expected launcher, client or daemon exited or was replaced",
+      );
+    const relayTargets = processFamily(rows, peers);
+    for (const row of relayTargets) {
+      observed.set(row.pid, row);
+    }
+    const targets = detached.length
+      ? processFamily(rows, [...peers, ...detached])
+      : relayTargets;
     try {
       samples.push(
         await collect(
@@ -289,6 +312,7 @@ async function collectRun(run: Run, peers: number[]) {
 
 async function measureSize(run: Run, count: number) {
   const peers: ReturnType<typeof launch>[] = [];
+  const observed = new Map<number, ProcessRow>();
   try {
     for (let start = 0; start < count; start += waveSize) {
       const wave = Array.from(
@@ -306,9 +330,14 @@ async function measureSize(run: Run, count: number) {
       () => run.hub.connected(count, 0),
       "Clients did not all connect to the fixture hub",
     );
-    if (run.quick) {
-      await delay(quickWarmupMs);
-    } else {
+    await delay(quickWarmupMs);
+    const pids = peers.map(({ pid }) => {
+      if (!pid) throw new Error("Benchmark launcher has no PID");
+      return pid;
+    });
+    const families = await captureFamilies(pids, run.nativePath ? 1 : 2);
+    for (const row of families.flat()) observed.set(row.pid, row);
+    if (!run.quick) {
       await delay(2 * heartbeatMs);
       await until(
         () => run.hub.connected(count, 2),
@@ -316,33 +345,12 @@ async function measureSize(run: Run, count: number) {
         heartbeatMs,
       );
     }
-    const pids = peers.map(({ pid }) => {
-      if (!pid) throw new Error("Benchmark launcher has no PID");
-      return pid;
-    });
-    return { agents: count, ...(await collectRun(run, pids)) };
+    return {
+      agents: count,
+      ...(await collectRun(run, pids, families, observed)),
+    };
   } finally {
-    await closePeers(peers, run.nativePath);
-  }
-}
-
-async function closePeers(
-  peers: ReturnType<typeof launch>[],
-  nativePath?: string,
-) {
-  const roots = peers.flatMap(({ pid }) => (pid ? [pid] : []));
-  let owned: ProcessRow[];
-  try {
-    owned = roots.length ? processFamily(await processInventory(), roots) : [];
-  } finally {
-    await Promise.all(peers.map((peer) => peer.close()));
-    if (nativePath) await waitForDaemonExit(nativePath);
-  }
-  const remaining = new Map(
-    (await processInventory()).map(({ pid, start }) => [pid, start]),
-  );
-  if (owned.some(({ pid, start }) => remaining.get(pid) === start)) {
-    throw new Error("A benchmark launcher left a descendant running");
+    await closePeers(peers, observed, run.nativePath);
   }
 }
 
@@ -447,7 +455,7 @@ async function main() {
       node: process.version,
       legacyPackage:
         kind === "legacy" ? "@korso/shepherd@" + legacyVersion : undefined,
-      warmupMs: quick ? quickWarmupMs : 2 * heartbeatMs,
+      warmupMs: quick ? quickWarmupMs : quickWarmupMs + 2 * heartbeatMs,
       windowMs: quick ? 1000 : windowMs,
       intervalMs: quick ? 1000 : intervalMs,
       waveSize,

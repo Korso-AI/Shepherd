@@ -1,5 +1,13 @@
 import { expect, it } from "vitest";
-import { collect, processFamily } from "./collectors.js";
+import {
+  collect,
+  matchingProcesses,
+  processFamily,
+  processInventory,
+  terminateFixtureProcesses,
+} from "./collectors.js";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { summarize } from "./measure.js";
 
 it("shared daemon counted once", () =>
@@ -30,10 +38,7 @@ it("rejects a PID missing from the initial process inventory", async () => {
 });
 
 it("includes a detached daemon once and skips stale children of a reused PID", () => {
-  const start = (second: number) =>
-    process.platform === "win32"
-      ? String(second)
-      : new Date(second * 1000).toUTCString();
+  const start = (second: number) => String(second);
   const rows = [
     { pid: 1, parent: 0, start: start(3) },
     { pid: 2, parent: 1, start: start(4) },
@@ -44,3 +49,44 @@ it("includes a detached daemon once and skips stale children of a reused PID", (
     1, 2, 3,
   ]);
 });
+
+it("spots a missing child and same-PID replacement despite extra processes", () => {
+  const expected = [
+    { pid: 11, start: "1000001" },
+    { pid: 12, start: "1000002" },
+    { pid: 21, start: "1000003" },
+  ];
+  const current = [
+    expected[0]!,
+    { pid: 12, start: "1000004" },
+    { pid: 30, start: "1000005" },
+    { pid: 31, start: "1000006" },
+  ];
+  expect(matchingProcesses(expected, current)).toEqual([expected[0]]);
+});
+
+it("rejects a replacement between inventory and sampling", async () => {
+  const rows = await processInventory();
+  const row = rows.find(({ pid }) => pid === process.pid)!;
+  const stale = { ...row, start: String(BigInt(row.start) - 1n) };
+  await expect(collect([process.pid], [stale])).rejects.toThrow();
+});
+
+it("terminates the surviving fixture identity without signaling a replaced PID", async () => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  const closed = once(child, "close");
+  try {
+    const inventory = await processInventory();
+    const owned = inventory.find(({ pid }) => pid === child.pid)!;
+    const current = inventory.find(({ pid }) => pid === process.pid)!;
+    await terminateFixtureProcesses([
+      owned,
+      { ...current, start: String(BigInt(current.start) - 1n) },
+    ]);
+    await closed;
+  } finally {
+    child.kill();
+  }
+}, 20_000);
