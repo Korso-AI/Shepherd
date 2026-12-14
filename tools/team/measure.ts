@@ -111,7 +111,7 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
         : undefined;
     },
     request,
-    async initialize(legacy: boolean) {
+    async initialize(expectedVersion: string | undefined) {
       const info = z
         .object({ serverInfo: z.object({ version: z.string() }) })
         .parse(
@@ -121,7 +121,10 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
             clientInfo: { name: "shepherd-memory", version: "1.0.0" },
           }),
         );
-      if (legacy && info.serverInfo.version !== legacyVersion)
+      if (
+        expectedVersion !== undefined &&
+        info.serverInfo.version !== expectedVersion
+      )
         throw new Error("Unexpected legacy launcher version");
       send({ method: "notifications/initialized" });
       await request(2, "tools/list");
@@ -313,7 +316,7 @@ async function churn(run: Run) {
       HUMAN: "churn-" + i,
     });
     try {
-      await peer.initialize(!run.nativePath);
+      await peer.initialize(run.nativePath ? undefined : legacyVersion);
     } finally {
       await peer.close();
     }
@@ -343,7 +346,11 @@ async function measureSize(run: Run, count: number) {
           }),
       );
       peers.push(...wave);
-      await Promise.all(wave.map((peer) => peer.initialize(!run.nativePath)));
+      await Promise.all(
+        wave.map((peer) =>
+          peer.initialize(run.nativePath ? undefined : legacyVersion),
+        ),
+      );
     }
     await until(
       () => run.hub.connected(count, 0),
