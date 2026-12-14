@@ -11,6 +11,7 @@ fn generation(value: &str) -> io::Result<u16> {
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, args @ ..] if mode == "install" => shepherd::install::run(args),
         [mode] if mode == "mcp" => relay::run(generation(
             &env::var("SHEPHERD_GENERATION").unwrap_or_else(|_| "1".into()),
         )?),

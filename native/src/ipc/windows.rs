@@ -335,3 +335,18 @@ fn saturated_listener_preserves_first_client() {
     };
     let _new_server = accept.join().unwrap().unwrap();
 }
+
+pub(crate) fn restrict_file(path: &std::path::Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .access_mode(WRITE_DAC)
+        .open(path)?;
+    let acl = Acl::private()?;
+    unsafe {
+        check(SetKernelObjectSecurity(
+            file.as_raw_handle(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            acl.0.lpSecurityDescriptor,
+        ))
+    }
+}
