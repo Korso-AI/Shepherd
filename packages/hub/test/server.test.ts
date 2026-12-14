@@ -33,10 +33,7 @@ import { WorkspaceLandscapeResponse } from "@shepherd/shared";
 // Helpers
 // ---------------------------------------------------------------------------
 
-vi.mock(import("node:fs"), async (original) => {
-  const fs = await original();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
-});
+vi.mock(import("node:fs"), { spy: true });
 
 const TEST_TOKEN = "secret-test-token";
 const ALLOWED_WS = "test-ws";
