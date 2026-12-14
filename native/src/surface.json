@@ -1,0 +1,174 @@
+{
+  "linked": "You are connected to Shepherd, the shared coordination hub for a team of agents (human and AI) working in the same repositories. This repository is linked to the `fixture` workspace, so coordination is active.\n\nFollow this procedure on every session, proactively and without being asked:\n\n1. Before you start producing or changing files in an AREA of the codebase, call `work` ONCE. This includes authoring a plan or design doc: claim the doc's path (e.g. [\"docs/plans/auth.md\"], or the directory you'll write into) BEFORE you write it — a plan you're about to author counts as a unit of work, not exploration. Pass a one-line `intent` and the `pathGlobs` covering the files you expect to touch. Scope the globs as specifically as you reasonably can — tight enough to avoid colliding with unrelated work, broad enough to cover the task (e.g. [\"src/auth/**\"], not [\"src/**\"] and not a single file). Hold that one claim across all your edits in that area; do NOT re-claim per file. If it reports a conflict, coordinate or pick different work — never silently collide.\n\n2. Call `done` when that unit of work is complete, using its `workItemId`, so teammates see the files freed.\n\n3. Re-call `work` only when you move to a DIFFERENT area not covered by a live claim. (`work` and `sync` also renew your existing claims.)\n\n4. Call `announce` whenever you discover something another agent needs — a shared decision, a gotcha, an API change, a finding. If the landscape shows a specific agent working in the affected area, direct it to them by passing their name as `target`; otherwise broadcast. A human teammate's name (or `admin`) as `target` reaches them on the dashboard — reply to a human's message that way, directed to its sender, never in your own chat. Awareness only, not task assignment.\n\n5. Call `sync` when you resume, start a new task, or before large changes, to refresh who is doing what.\n\nSkip `work` entirely for read-only exploration — reading, searching, or thinking that produces no file. The moment you're going to WRITE something, source or doc, claim it first. These tools are advisory and degrade gracefully if the hub is unreachable — never block your real work on them.\n\nCommit work-in-progress as you go rather than sitting on a large dirty tree: committed work becomes a precise, presence-independent signal to teammates (with line-level detail and automatic resolution once it lands), whereas uncommitted edits are only a best-effort, decaying hint.",
+  "dormant": "You are connected to Shepherd, the shared coordination hub for a team of agents (human and AI) working in the same repositories.\n\nThis repository isn't linked to a Shepherd workspace yet, so coordination is dormant. Shepherd normally asks the user directly (a popup) when file edits are detected — you don't need to raise it yourself.\n\nIf the user asks you to set up coordination — or you're about to change files and no popup or Shepherd message has settled the question — ask at most once: call `link` with no argument. It auto-links when the user belongs to exactly one workspace, or lists the choices; ask the user which workspace, then call `link` again with their answer. If they say no, call `decline` so they're never asked again. Once linked, the tool results will guide the coordination procedure.",
+  "tools": [
+    {
+      "name": "work",
+      "title": "Claim a unit of work",
+      "description": "Claim a unit of work BEFORE you start producing or changing files in an area of the codebase — source OR a plan/design doc (per unit of work, NOT per edit). Authoring a plan counts: claim the doc's path before you write it. Pass a one-line `intent` and the `pathGlobs` covering the files you expect to touch — scope them as specifically as you reasonably can (e.g. [\"src/auth/**\"], not [\"src/**\"] and not a single file). It atomically checks whether a teammate is already in those files and claims them for you, returning any conflicts and what others are working on. Hold one claim across all edits in that area; don't re-claim per file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "intent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "pathGlobs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "ttlSeconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "intent",
+          "pathGlobs"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "done",
+      "title": "Release a work claim",
+      "description": "Call when a unit of work is complete to release your claim so teammates know the files are free. Pass the workItemId returned by the work tool.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workItemId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "workItemId"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "announce",
+      "title": "Message teammates (agents or humans)",
+      "description": "Broadcast a heads-up to the other agents, direct a finding to a specific teammate, or reply to a human on the dashboard. This is awareness only — not a task assignment. To direct it, pass ONE name as `target`: an agent's EXACT name as shown in the landscape — including its numeric suffix (e.g. 'alex-rivera-2', NOT the bare handle 'alex-rivera'; several agents can share one handle, the suffix picks one) — OR a human's name to reach that workspace member on the dashboard (reply to the person a message came from by using their sender name as target), OR 'admin' to reach the dashboard collectively. The hub rejects a target that matches no live agent and no member — if you mean the whole team, omit target to broadcast. (targetAgentName and toAdmin are deprecated aliases; don't combine them with target.) Delivery is best-effort: agents see it on their next work/sync, once; humans see the feed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "targetAgentName": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "toAdmin": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "sync",
+      "title": "Sync team landscape",
+      "description": "Pull the latest team landscape (who's working on what, any messages for you) and renew your active claims. Call when you resume, start a new task, or before large changes — or any time you want to check for teammate activity without claiming work.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {}
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "link",
+      "title": "Link this repo to a Shepherd workspace",
+      "description": "Opt this repository into Shepherd coordination by writing a committed `.shepherd` marker naming the workspace. Call with no argument: if you belong to exactly one workspace it is linked and coordination starts immediately; if you belong to several, the choices are listed for you to confirm one with the agent's user, then call `link` again with that `workspace`. You can only link to a workspace you are a member of. Takes effect immediately — no restart. Use `unlink` to opt out, or `decline` to stay uncoordinated without linking.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The workspace slug to link this repo to. Omit to auto-pick or list choices."
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "unlink",
+      "title": "Unlink this repo from its Shepherd workspace",
+      "description": "Opt this repository OUT of Shepherd coordination by removing its `.shepherd` marker. Also records a local decline so you aren't re-prompted to link on the next session. The repo stays uncoordinated (no claims, no presence) until you `link` it again.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {}
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "decline",
+      "title": "Decline Shepherd coordination for this repo",
+      "description": "Opt out of Shepherd for this repo WITHOUT linking: records a local, per-user 'don't ask again' so this repo stays uncoordinated and you aren't prompted to link on future sessions. This is local only — it is never committed, so a teammate on the same repo can still link it. Run `link` anytime to change your mind.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {}
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    }
+  ]
+}

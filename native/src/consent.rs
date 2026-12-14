@@ -35,7 +35,7 @@ pub(crate) fn write_json(path: &Path, value: Value) -> io::Result<()> {
     file.persist(path)?;
     Ok(())
 }
-fn slug(s: &str) -> bool {
+pub(crate) fn slug(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && !s.starts_with('-')
         && s.bytes()

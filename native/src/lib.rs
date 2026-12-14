@@ -1,7 +1,11 @@
 pub mod consent;
 pub mod context;
 pub mod daemon;
+pub mod format;
 pub mod git;
+pub mod hub;
 pub mod ipc;
+pub mod mcp;
 pub mod relay;
+pub mod session;
 pub mod wire;

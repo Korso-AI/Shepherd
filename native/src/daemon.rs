@@ -26,6 +26,10 @@ impl Drop for Connection {
 }
 
 pub fn serve(generation: u16) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
     let mut listener = platform::Listener::bind(generation)?;
     let state = Arc::new(Mutex::new(State {
         clients: 0,
@@ -64,30 +68,13 @@ pub fn serve(generation: u16) -> io::Result<()> {
             s.clients += 1;
             s.clients - 1
         };
+        let handle = runtime.handle().clone();
         let lease = Connection(state.clone());
         thread::Builder::new().spawn(move || {
             let _lease = lease;
-            if let Ok(mut channel) = ipc::accept(stream, generation, other_clients) {
-                while let Ok(message) = channel.receive() {
-                    if handle(&mut channel, &message).is_err() {
-                        break;
-                    }
-                }
+            if let Ok(channel) = ipc::accept(stream, generation, other_clients) {
+                let _ = crate::mcp::connection::run(channel, handle);
             }
         })?;
     }
-}
-
-// MCP transport liveness is independent of hub availability.
-fn handle(channel: &mut ipc::Channel, message: &[u8]) -> io::Result<()> {
-    let Ok(request) = serde_json::from_slice::<serde_json::Value>(message) else {
-        return Ok(());
-    };
-    if request["method"] == "ping"
-        && let Some(id) = request.get("id")
-    {
-        let reply = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{}});
-        channel.send(&serde_json::to_vec(&reply)?)?;
-    }
-    Ok(())
 }

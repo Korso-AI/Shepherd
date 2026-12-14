@@ -154,7 +154,7 @@ fn readable(stdout: &ChildStdout) -> Result<bool, ()> {
         }
     }
 }
-fn read(l: &Launch, args: &[&str]) -> Option<String> {
+pub(crate) fn read(l: &Launch, args: &[&str]) -> Option<String> {
     run(l, args).ok()??.trim().to_owned().into()
 }
 pub(crate) fn branch(l: &Launch) -> Option<String> {

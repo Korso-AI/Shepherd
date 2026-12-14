@@ -7,6 +7,10 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
+rmcp = { version = "=1.1.0", default-features = false, features = ["server"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json"] }
+tokio = { version = "=1.49.0", features = ["rt-multi-thread", "macros", "sync", "time"] }
+time = { version = "=0.3.47", features = ["parsing"] }
 tempfile = "=3.25.0"
 getrandom = "=0.4.1"
 sha2 = "=0.10.9"
