@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## Unreleased
 
+## [@korso/shepherd 0.11.5](https://www.npmjs.com/package/@korso/shepherd/v/0.11.5) — 2026-12-14
+
+### Fixed
+
+- Updated the MCP SDK, TOML parser and Zod to address dependency advisories.
+  Existing npm launch commands and workspace settings continue to work.
+
 ## [@korso/shepherd 0.11.4](https://www.npmjs.com/package/@korso/shepherd/v/0.11.4) — 2026-09-25
 
 ### Fixed

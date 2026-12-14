@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { fixtureEnvironment } from "./peer.js";
 import { expect, it } from "vitest";
 import { launch } from "./measure.js";
+import { PACKAGE_VERSION } from "../../packages/mcp-server/src/version.js";
 import { closePeers } from "./collectors.js";
 import { fixtureHub, type Command } from "./benchmarkFixture.js";
 import { generateKeyPairSync, randomInt, randomUUID } from "node:crypto";
@@ -138,7 +139,7 @@ async function initialize(home: string, command: Command, nativePath?: string) {
     SHEPHERD_NO_AUTO_HOOKS: "1",
   });
   try {
-    await peer.initialize(!nativePath);
+    await peer.initialize(nativePath ? undefined : PACKAGE_VERSION);
   } finally {
     hub.close();
     await closePeers([peer], new Map(), nativePath);

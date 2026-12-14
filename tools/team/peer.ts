@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { PACKAGE_VERSION } from "../../packages/mcp-server/src/version.js";
 
 const configSchema = z.object({
   client: z.enum(["legacy", "native"]),
@@ -335,7 +336,7 @@ async function initialize(
   });
   const identity = z.object({
     serverInfo: z.object({
-      version: client === "legacy" ? z.literal("0.11.4") : z.string().min(1),
+      version: client === "legacy" ? z.literal(PACKAGE_VERSION) : z.string().min(1),
     }),
   });
   if (!identity.safeParse(initialized).success)
