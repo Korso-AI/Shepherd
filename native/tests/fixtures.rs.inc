@@ -35,6 +35,8 @@
     check!(SyncResponse, r###"{"landscape":{"conflicts":[],"activeClaims":[],"announcements":[]}}"###, r###"{"landscape":{"conflicts":[],"activeClaims":[],"yourClaims":[],"announcements":[],"changeRecords":[]}}"###);
     check!(InviteByEmailRequest, r###"{"email":"a+test@example.org"}"###, r###"{"email":"a+test@example.org"}"###);
     check!(InviteByEmailRequest, r###"{"email":"a..test@example.org"}"###, r###"null"###);
+    check!(InviteByEmailRequest, r###"{"email":"a'b@example.org"}"###, r###"{"email":"a'b@example.org"}"###);
+    check!(InviteByEmailRequest, r###"{"email":"a'@example.org"}"###, r###"null"###);
     check!(FeedbackRequest, r###"{"type":{"bug":null},"body":"text"}"###, r###"null"###);
     check!(FeedbackRequest, r###"{"type":"bug","body":"  hello﻿"}"###, r###"{"type":"bug","body":"hello"}"###);
     check!(FeedbackRequest, r###"{"type":"bug","body":"  "}"###, r###"null"###);

@@ -250,7 +250,12 @@ for (const id of [Number.MAX_SAFE_INTEGER, "9007199254740991"])
 fixture("SyncResponse", {
   landscape: { conflicts: [], activeClaims: [], announcements: [] },
 });
-for (const email of ["a+test@example.org", "a..test@example.org"])
+for (const email of [
+  "a+test@example.org",
+  "a..test@example.org",
+  "a'b@example.org",
+  "a'@example.org",
+])
   fixture("InviteByEmailRequest", { email });
 fixture("FeedbackRequest", { type: { bug: null }, body: "text" });
 for (const body of ["  hello\ufeff", "  "])

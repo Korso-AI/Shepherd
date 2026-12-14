@@ -103,7 +103,7 @@ fn email(s: &str) -> bool {
     };
     !local.is_empty()
         && !local.starts_with('.')
-        && !local.ends_with('.')
+        && !local.ends_with(['.', '\''])
         && !local.contains("..")
         && local
             .bytes()
