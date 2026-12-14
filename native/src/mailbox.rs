@@ -26,7 +26,10 @@ pub(crate) fn directory(launch: &Launch) -> Option<PathBuf> {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Meta {
     pub cwd: PathBuf,
-    pub ancestry: Vec<u32>,
+    pub parent: u32,
+    pub relay: u32,
+    pub relay_start: Option<u64>,
+    pub parent_start: Option<u64>,
     pub client: Option<String>,
     pub workspace: String,
 }
@@ -89,7 +92,10 @@ impl Local {
         let launch = &ctx.launch;
         let meta = Meta {
             cwd: launch.cwd.clone(),
-            ancestry: launch.ancestry.clone(),
+            parent: launch.ancestry.first().copied().unwrap_or_default(),
+            relay: launch.pid,
+            relay_start: launch.relay_start,
+            parent_start: launch.parent_start,
             client: client
                 .and_then(crate::hook::kind)
                 .or(launch.client.as_deref())

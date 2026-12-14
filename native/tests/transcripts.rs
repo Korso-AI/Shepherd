@@ -35,6 +35,7 @@ fn hub(handler: impl Fn(&str, &str, Value) -> (u16, Value) + Send + Sync + 'stat
             if let Ok((mut stream, _)) = socket.accept() {
                 let handler = handler.clone();
                 thread::spawn(move || {
+                    stream.set_nonblocking(false).unwrap();
                     let (path, token, body) = read(&mut stream);
                     let (status, result) = handler(&path, &token, body);
                     let text = result.to_string();
@@ -94,6 +95,8 @@ fn fixture(linked: bool) -> TempDir {
 fn context(tmp: &TempDir, h: &Hub) -> context::Context {
     let mut input = Launch {
         pid: 1,
+        relay_start: None,
+        parent_start: None,
         nonce: [3; 16],
         ancestry: vec![],
         client: None,

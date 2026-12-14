@@ -47,6 +47,12 @@ fn same(a: &Path, b: &Path) -> bool {
 fn select(input: &HookInput) -> Option<(PathBuf, File)> {
     let root = input.cwd.ancestors().find(|p| p.join(".git").exists())?;
     let workspace = consent::marker(root)?;
+    let hint = input.client.as_deref().and_then(kind);
+    let reach = match hint {
+        Some("pi") => 1,
+        Some("codex") => 7,
+        _ => 2,
+    };
     let mut best = usize::MAX;
     let mut winner = None;
     for entry in fs::read_dir(&input.dir).ok()? {
@@ -71,24 +77,27 @@ fn select(input: &HookInput) -> Option<(PathBuf, File)> {
             continue;
         }
         let client = meta.client.as_deref().and_then(kind);
-        if let (Some(a), Some(b)) = (client, input.client.as_deref().and_then(kind))
+        if let (Some(a), Some(b)) = (client, hint)
             && a != b
         {
             continue;
         }
-        let reach = match client {
-            Some("codex") => 7,
-            Some("pi") => 1,
-            _ => 2,
-        };
         let Some(depth) = input
             .ancestry
             .iter()
             .take(reach)
-            .position(|pid| *pid > 1 && meta.ancestry.first() == Some(pid))
+            .position(|pid| *pid > 1 && meta.parent == *pid)
         else {
             continue;
         };
+        let relay = meta.relay_start?;
+        let parent = meta.parent_start?;
+        if parent > relay
+            || crate::context::ancestry::start(meta.relay)? != relay
+            || crate::context::ancestry::start(meta.parent)? != parent
+        {
+            return None;
+        }
         if depth == best {
             winner = None
         }

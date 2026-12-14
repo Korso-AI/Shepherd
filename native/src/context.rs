@@ -2,7 +2,7 @@
 use crate::{consent, git, wire::canonical_repo};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, env, io, path::PathBuf};
-mod ancestry;
+pub(crate) mod ancestry;
 
 pub(crate) const GIT_ENV: &[&str] = &[
     "PATH",
@@ -37,6 +37,10 @@ const CONFIG: &[&str] = &[
 #[serde(deny_unknown_fields)]
 pub struct Launch {
     pub pid: u32,
+    #[serde(default)]
+    pub relay_start: Option<u64>,
+    #[serde(default)]
+    pub parent_start: Option<u64>,
     pub nonce: [u8; 16],
     pub ancestry: Vec<u32>,
     pub cwd: PathBuf,
@@ -54,10 +58,13 @@ impl Launch {
             .collect();
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|_| io::Error::other("relay identity unavailable"))?;
+        let ancestry = ancestry::parents(pid);
         Ok(Self {
             pid,
+            relay_start: ancestry::start(pid),
+            parent_start: ancestry.first().and_then(|p| ancestry::start(*p)),
             nonce,
-            ancestry: ancestry::parents(pid),
+            ancestry,
             cwd: env::current_dir()?,
             home: env::home_dir(),
             client: env.get("PROGRAM").cloned(),

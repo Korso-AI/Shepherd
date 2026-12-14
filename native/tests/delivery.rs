@@ -71,10 +71,13 @@ impl Fixture {
         Self { home, url, beats }
     }
     fn launch(&self, id: u8, client: &str) -> Launch {
+        let captured = Launch::capture().unwrap();
         Launch {
-            pid: 112,
+            pid: captured.pid,
+            relay_start: captured.relay_start,
+            parent_start: captured.parent_start,
             nonce: [id; 16],
-            ancestry: vec![777, 111],
+            ancestry: captured.ancestry,
             client: Some(client.into()),
             cwd: self.home.path().into(),
             home: Some(self.home.path().into()),
@@ -98,7 +101,7 @@ impl Fixture {
         HookInput {
             dir: self.home.path().join("inbox-test"),
             cwd: self.home.path().into(),
-            ancestry: vec![777],
+            ancestry: Launch::capture().unwrap().ancestry,
             client: Some(client.into()),
         }
     }
@@ -302,4 +305,38 @@ async fn hook_nudges_until_decline() {
     let mut s = f.open(1, "claude-code").await;
     s.decline().unwrap();
     assert!(event("Edit").is_none());
+}
+
+#[tokio::test]
+async fn deep_codex_hint_includes_unidentified_sibling() {
+    let f = Fixture::new();
+    let mut s = f.open(1, "codex").await;
+    let _other = f.open(2, "unknown").await;
+    beat(&mut s, 1).await;
+    let mut input = f.input("codex");
+    input.ancestry.splice(0..0, [0, 0, 0]);
+    assert!(hook::drain(input).is_empty());
+    assert_eq!(tool(&mut s).await, 1);
+}
+
+#[tokio::test]
+async fn live_lock_cannot_authorize_recycled_processes() {
+    for field in ["relay_start", "parent_start"] {
+        let f = Fixture::new();
+        let mut s = f.open(1, "codex").await;
+        beat(&mut s, 1).await;
+        let input = f.input("codex");
+        let path = fs::read_dir(&input.dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("meta");
+        let mut meta: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        meta[field] = json!(0);
+        fs::write(path, meta.to_string()).unwrap();
+        assert!(hook::drain(input).is_empty());
+        assert_eq!(tool(&mut s).await, 1);
+    }
 }
