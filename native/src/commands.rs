@@ -55,12 +55,16 @@ fn code() -> io::Result<String> {
     }
     Ok(value)
 }
+fn argument(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with('-')
+}
+
 fn flag<'a>(args: &mut Vec<&'a str>, key: &str) -> io::Result<Option<&'a str>> {
     let Some(i) = args.iter().position(|v| *v == key) else {
         return Ok(None);
     };
     args.remove(i);
-    if args.contains(&key) || i >= args.len() || args[i].is_empty() || args[i].starts_with("--") {
+    if args.contains(&key) || i >= args.len() || !argument(args[i]) {
         return Err(usage());
     }
     Ok(Some(args.remove(i)))
@@ -74,28 +78,36 @@ impl Command {
         let team = flag(&mut args, "--team")?;
         let (op, mut body) = match args.as_slice() {
             ["team", "list"] => ("team.list", json!({})),
-            ["team", "create", name] => ("team.create", json!({"name":name})),
+            ["team", "create", name] if argument(name) => ("team.create", json!({"name":name})),
             ["team", "invite", "--link", rest @ ..] => ("team.invite", link(rest)?),
-            ["team", "invite", email] if email.contains('@') => {
+            ["team", "invite", email] if argument(email) && email.contains('@') => {
                 ("team.invite", json!({"email":email}))
             }
             ["team", "invites"] => ("team.invites", json!({})),
             ["team", "revoke-invite"] => ("team.revoke-invite", json!({"code":code()?})),
             ["team", "members"] => ("team.members", json!({})),
-            ["team", "remove", user] if id(user) => ("team.remove", json!({"accountId":user})),
-            ["team", "role", user, role @ ("admin" | "member")] if id(user) => {
+            ["team", "remove", user] if argument(user) && id(user) => {
+                ("team.remove", json!({"accountId":user}))
+            }
+            ["team", "role", user, role @ ("admin" | "member")] if argument(user) && id(user) => {
                 ("team.role", json!({"accountId":user,"role":role}))
             }
-            ["team", "transfer", user] if id(user) => ("team.transfer", json!({"accountId":user})),
+            ["team", "transfer", user] if argument(user) && id(user) => {
+                ("team.transfer", json!({"accountId":user}))
+            }
             ["team", "leave"] => ("team.leave", json!({})),
             ["team", "delete"] => ("team.delete", json!({})),
             ["token", "list"] => ("token.list", json!({})),
             ["token", "create"] => ("token.create", json!({})),
-            ["token", "create", name] => ("token.create", json!({"name":name})),
-            ["token", "revoke", token] if id(token) => ("token.revoke", json!({"tokenId":token})),
+            ["token", "create", name] if argument(name) => ("token.create", json!({"name":name})),
+            ["token", "revoke", token] if argument(token) && id(token) => {
+                ("token.revoke", json!({"tokenId":token}))
+            }
             ["status"] => ("status", json!({})),
-            ["announce", message, rest @ ..] => ("announce", announcement(message, rest)?),
-            ["feedback", kind @ ("bug" | "suggestion" | "other"), message] => {
+            ["announce", message, rest @ ..] if argument(message) => {
+                ("announce", announcement(message, rest)?)
+            }
+            ["feedback", kind @ ("bug" | "suggestion" | "other"), message] if argument(message) => {
                 ("feedback", json!({"type":kind,"body":message}))
             }
             _ => return Err(usage()),
@@ -194,11 +206,11 @@ fn print(value: Output) -> io::Result<()> {
 }
 pub fn run(args: &[String]) -> io::Result<()> {
     let strings: Vec<_> = args.iter().map(String::as_str).collect();
+    if strings.iter().any(|arg| matches!(*arg, "--help" | "-h")) {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let browser = match strings.as_slice() {
-        ["--help"] => {
-            println!("{USAGE}");
-            return Ok(());
-        }
         ["team", "accept"] => Some(format!("/shepherd/join/{}", code()?)),
         ["account", "delete"] => Some("/shepherd/account/delete".into()),
         ["billing"] => {

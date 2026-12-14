@@ -209,3 +209,46 @@ fn self_host_binary_uses_only_team_bearer() {
     assert!(value.get("sessionId").is_none());
     assert!(!value.to_string().contains("synthetic"));
 }
+
+#[test]
+fn unsupported_flags_are_never_write_arguments() {
+    for line in [
+        "token create --help",
+        "team create --dry-run",
+        "token create -x --team a",
+        "announce --help",
+        "feedback bug --verbose",
+        "team role --bad admin",
+        "token revoke -h",
+        "token create --team -x",
+    ] {
+        let args = line
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert!(Command::parse(&args).is_err(), "{line}");
+    }
+    assert!(Command::parse(&["token", "create", "ci-job"].map(str::to_owned)).is_ok());
+}
+
+#[test]
+fn nested_help_precedes_authentication_and_prompts() {
+    for args in [
+        ["token", "create", "--help"],
+        ["team", "revoke-invite", "-h"],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_shepherd"))
+            .env("TEAM_TOKEN", "synthetic")
+            .env_remove("HUB_URL")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("shepherd token")
+        );
+    }
+}
