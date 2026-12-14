@@ -489,6 +489,17 @@ export const DeleteAccountResponse = z.object({
 });
 
 // ---------------------------------------------------------------------------
+// Success markers for the bodyless membership and revocation endpoints.
+export const RemoveMemberResponse = z.object({
+  removed: z.literal(true),
+  tokensRevoked: z.number().int().nonnegative(),
+});
+export const LeaveWorkspaceResponse = z.object({
+  left: z.literal(true),
+  tokensRevoked: z.number().int().nonnegative(),
+});
+export const RevokeResponse = z.object({ revoked: z.literal(true) });
+
 // mintToken({ name? }) -> { token, id }
 //
 // The raw `shp_`-prefixed token is returned exactly ONCE, at mint time; the hub

@@ -30,6 +30,7 @@
 import crypto from "crypto";
 
 import type {
+  RevokeResponseT,
   MintTokenRequestT,
   MintTokenResponseT,
   ListTokensResponseT,
@@ -142,7 +143,7 @@ export async function listTokens(
 export async function revokeToken(
   tokenId: string,
   tenant: TenantContext,
-): Promise<{ revoked: true }> {
+): Promise<RevokeResponseT> {
   const { pool } = getContext();
   const accountId = requireAccountId(tenant);
 

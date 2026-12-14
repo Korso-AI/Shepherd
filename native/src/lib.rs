@@ -1,4 +1,5 @@
 mod backup;
+pub mod commands;
 pub mod consent;
 pub mod context;
 pub mod credentials;
@@ -11,6 +12,7 @@ pub mod install;
 pub mod ipc;
 pub mod login;
 mod mailbox;
+pub mod management;
 pub mod mcp;
 pub mod relay;
 pub mod scheduler;

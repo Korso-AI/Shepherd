@@ -107,7 +107,7 @@ pub struct Context {
     pub declined: bool,
 }
 
-fn origin(input: &Launch) -> Result<String, ConfigError> {
+pub(crate) fn origin(input: &Launch) -> Result<String, ConfigError> {
     let invalid = ConfigError("invalid HUB_URL");
     let url = url::Url::parse(input.get("HUB_URL").ok_or(ConfigError("missing HUB_URL"))?)
         .map_err(|_| ConfigError("invalid HUB_URL"))?;

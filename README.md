@@ -463,6 +463,61 @@ WORKSPACE=<your-workspace>
 For Korso-hosted console/BFF integration notes, see
 [`docs/hosted-integration.md`](docs/hosted-integration.md).
 
+## Native team commands
+
+Use the staged native executable against a trusted console that has device login and
+management deployed. These commands are for people and do not add MCP tools.
+Run `shepherd login [--console https://your-console]`, approve the matching account
+and device, then run `shepherd team list`. Management may ask for browser approval again.
+Unset `SHEPHERD_TOKEN` and `TEAM_TOKEN` when using a paired profile.
+`SHEPHERD_PROFILE` selects the local profile (default `default`).
+
+Use the returned **team ID** for `--team`, and the workspace **slug** in repository
+configuration. With one team, a workspace command can select it and asks for typed
+confirmation before writing. With multiple teams, pass the ID. Destructive changes
+also require the indicated team, account or token ID.
+
+```text
+shepherd team create "Example"
+shepherd team invite person@example.org --team ID
+shepherd team invite --link --days 7 --uses 1 --team ID
+shepherd team invites --team ID
+shepherd team revoke-invite --team ID
+shepherd team members --team ID
+shepherd team role ACCOUNT admin --team ID
+shepherd team role ACCOUNT member --team ID
+shepherd team transfer ACCOUNT --team ID
+shepherd team remove ACCOUNT --team ID
+shepherd team leave --team ID
+shepherd team delete --team ID
+shepherd status --team ID
+shepherd announce "Review ready" --repo app --target AGENT --team ID
+shepherd feedback suggestion "More filters" --team ID
+shepherd token list
+shepherd token create "Local agent"
+shepherd token revoke TOKEN_ID
+```
+
+Email failure never creates a link automatically. Keep the generated invitation URL
+private. Omit either link limit to use the hub defaults. The invites list covers
+pending email invitations. To revoke a link, paste its code at the prompt.
+`shepherd team accept` also prompts for the code and opens the signed-in browser flow.
+`shepherd account delete` opens the browser confirmation page. `shepherd billing`
+opens the board, where you select Config and Billing. Browser commands use the
+paired console or, without a pairing, https://korsoai.com.
+
+Token commands and feedback use account scope unless given `--team ID`.
+Token creation writes the only cleartext copy to the profile's OS credential store
+under service `com.korsoai.shepherd` and prints the entry name and token ID.
+Revoke from the same profile to clear that local entry. To remove a paired device,
+run `shepherd logout` or use the console's `/shepherd/device` page. Revoking an
+agent token alone leaves management access intact.
+
+With self-hosted `HUB_URL` and `TEAM_TOKEN`, use only `status`, `announce`
+and `feedback`, omitting `--team`. Announcement repo and target filters are
+optional. Feedback kinds are `bug`, `suggestion` and `other`. Status returns
+the workspace landscape as JSON, including member and operator announcements.
+
 ## Native release staging
 
 The manual [staging workflow](.github/workflows/native-release.yml) on main runs the

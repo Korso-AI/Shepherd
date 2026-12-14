@@ -121,6 +121,9 @@ pub struct Device {
     management: Management,
 }
 impl Device {
+    pub(crate) fn token_key(&self, id: &str) -> String {
+        format!("minted-{}", self.profile.key(id))
+    }
     pub fn console(&self) -> &str {
         &self.profile.console
     }
@@ -320,6 +323,26 @@ fn load(console: Option<&str>, login: bool) -> Result<Device, LoginError> {
 pub fn pair(origin: &Url) -> Result<Device, LoginError> {
     load(Some(&credentials::origin(origin.as_str())?), true)
 }
+// Browser-only actions use the existing console binding without renewing a
+// grant or requiring a device login before accepting the first invitation.
+pub(crate) fn browser_action(path: &str) -> Result<(), LoginError> {
+    if explicit() {
+        return Err(Explicit);
+    }
+    let home = home()?;
+    let name = profile()?;
+    let console = if credentials::configured(&home, &name)? {
+        existing(&home, &name, None, hub()?.as_deref(), &Vault)?
+            .ok_or(Missing)?
+            .0
+            .console
+    } else {
+        DEFAULT.to_owned()
+    };
+    let target = Url::parse(&format!("{console}{path}")).map_err(|_| Origin)?;
+    browser::open(&target)
+}
+
 pub fn management() -> Result<Device, LoginError> {
     load(None, false)
 }

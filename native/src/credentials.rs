@@ -128,7 +128,7 @@ impl Profile {
         }
         Ok(Some((p, b.id)))
     }
-    fn key(&self, id: &str) -> String {
+    pub(crate) fn key(&self, id: &str) -> String {
         format!(
             "{:x}",
             Sha256::digest(format!(

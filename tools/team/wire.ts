@@ -260,6 +260,11 @@ for (const email of [
   "a'@example.org",
 ])
   fixture("InviteByEmailRequest", { email });
+for (const tokensRevoked of [0, 3, -1, null]) {
+  fixture("RemoveMemberResponse", { removed: true, tokensRevoked });
+  fixture("LeaveWorkspaceResponse", { left: true, tokensRevoked });
+}
+for (const revoked of [true, false]) fixture("RevokeResponse", { revoked });
 fixture("FeedbackRequest", { type: { bug: null }, body: "text" });
 for (const body of ["  hello\ufeff", "  "])
   fixture("FeedbackRequest", { type: "bug", body });

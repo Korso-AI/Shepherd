@@ -23,6 +23,6 @@ fn main() -> io::Result<()> {
             Ok(())
         }
         [mode, g] if mode == "daemon" => daemon::serve(generation(g)?),
-        _ => Err(io::ErrorKind::InvalidInput.into()),
+        _ => shepherd::commands::run(&args),
     }
 }

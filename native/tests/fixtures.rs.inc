@@ -37,6 +37,16 @@
     check!(InviteByEmailRequest, r###"{"email":"a..test@example.org"}"###, r###"null"###);
     check!(InviteByEmailRequest, r###"{"email":"a'b@example.org"}"###, r###"{"email":"a'b@example.org"}"###);
     check!(InviteByEmailRequest, r###"{"email":"a'@example.org"}"###, r###"null"###);
+    check!(RemoveMemberResponse, r###"{"removed":true,"tokensRevoked":0}"###, r###"{"removed":true,"tokensRevoked":0}"###);
+    check!(LeaveWorkspaceResponse, r###"{"left":true,"tokensRevoked":0}"###, r###"{"left":true,"tokensRevoked":0}"###);
+    check!(RemoveMemberResponse, r###"{"removed":true,"tokensRevoked":3}"###, r###"{"removed":true,"tokensRevoked":3}"###);
+    check!(LeaveWorkspaceResponse, r###"{"left":true,"tokensRevoked":3}"###, r###"{"left":true,"tokensRevoked":3}"###);
+    check!(RemoveMemberResponse, r###"{"removed":true,"tokensRevoked":-1}"###, r###"null"###);
+    check!(LeaveWorkspaceResponse, r###"{"left":true,"tokensRevoked":-1}"###, r###"null"###);
+    check!(RemoveMemberResponse, r###"{"removed":true,"tokensRevoked":null}"###, r###"null"###);
+    check!(LeaveWorkspaceResponse, r###"{"left":true,"tokensRevoked":null}"###, r###"null"###);
+    check!(RevokeResponse, r###"{"revoked":true}"###, r###"{"revoked":true}"###);
+    check!(RevokeResponse, r###"{"revoked":false}"###, r###"null"###);
     check!(FeedbackRequest, r###"{"type":{"bug":null},"body":"text"}"###, r###"null"###);
     check!(FeedbackRequest, r###"{"type":"bug","body":"  hello﻿"}"###, r###"{"type":"bug","body":"hello"}"###);
     check!(FeedbackRequest, r###"{"type":"bug","body":"  "}"###, r###"null"###);

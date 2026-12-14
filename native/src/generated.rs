@@ -281,6 +281,11 @@ object! { LeaveResponse {
     ok: bool => required("ok", literal(serde_json::json!(true))),
 } }
 
+object! { LeaveWorkspaceResponse {
+    left: bool => required("left", literal(serde_json::json!(true))),
+    tokens_revoked: Number => required("tokensRevoked", nonnegative),
+} }
+
 string_enum! { LimitExceededErrorBodyLimit {
     Seats => "seats",
     Repos => "repos",
@@ -353,6 +358,15 @@ object! { PutEntitlementsRequest {
 
 object! { RedeemInviteResponse {
     workspace: WorkspaceSummary => required("workspace", parse),
+} }
+
+object! { RemoveMemberResponse {
+    removed: bool => required("removed", literal(serde_json::json!(true))),
+    tokens_revoked: Number => required("tokensRevoked", nonnegative),
+} }
+
+object! { RevokeResponse {
+    revoked: bool => required("revoked", literal(serde_json::json!(true))),
 } }
 
 object! { SetMemberRoleRequest {

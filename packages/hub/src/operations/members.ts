@@ -32,6 +32,8 @@
  */
 
 import type {
+  RemoveMemberResponseT,
+  LeaveWorkspaceResponseT,
   ListMembersResponseT,
   RoleT,
   SetMemberRoleResponseT,
@@ -107,7 +109,7 @@ export async function listWorkspaceMembers(
 export async function removeMember(
   targetAccountId: string,
   tenant: TenantContext,
-): Promise<{ removed: true; tokensRevoked: number }> {
+): Promise<RemoveMemberResponseT> {
   const { pool } = getContext();
   const workspaceId = requireWorkspaceId(tenant);
   requireAdmin(tenant);
@@ -172,7 +174,7 @@ export async function removeMember(
  */
 export async function leaveWorkspace(
   tenant: TenantContext,
-): Promise<{ left: true; tokensRevoked: number }> {
+): Promise<LeaveWorkspaceResponseT> {
   const { pool } = getContext();
   const workspaceId = requireWorkspaceId(tenant);
   const accountId = requireAccountId(tenant);
