@@ -444,9 +444,11 @@ export async function closePeers(
   } finally {
     try {
       await Promise.all(peers.map((peer) => peer.close()));
-      await assertFixtureProcessesExited([...observed.values()]);
     } finally {
+      // Windows can still report a detached daemon under the relay that
+      // started it. Give the daemon its idle timeout before auditing the tree.
       if (nativePath) await waitForDaemonExit(nativePath);
     }
+    await assertFixtureProcessesExited([...observed.values()]);
   }
 }
