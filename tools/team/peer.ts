@@ -36,14 +36,14 @@ export type PeerTrace = { transcript: unknown[]; secretLeaks: string[] };
 const toolCommand = z.object({
   index: z.number().int().nonnegative(),
   name: z.enum(["work", "sync", "announce", "done"]),
-  arguments: z.record(z.unknown()),
+  arguments: z.record(z.string(), z.unknown()),
 });
 const rpcResponse = z
   .object({
     jsonrpc: z.literal("2.0"),
     id: z.number().optional(),
-    result: z.unknown(),
-    error: z.unknown(),
+    result: z.unknown().optional(),
+    error: z.unknown().optional(),
   })
   .passthrough();
 export const toolResult = z.object({

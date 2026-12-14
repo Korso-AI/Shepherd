@@ -26,17 +26,16 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "latest",
-    "@types/pg": "latest",
+    "@types/node": "26.0.1",
+    "@types/pg": "8.20.0",
     "eslint": "^10.6.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-react-hooks": "^7.1.1",
     "prettier": "^3.9.4",
-    "tsx": "latest",
+    "tsx": "4.22.4",
     "typescript": "^5",
     "typescript-eslint": "^8.63.0",
-    "vitest": "latest",
-    "zod": "3.25.76",
-    "zod-to-json-schema": "3.25.2"
+    "vitest": "4.1.12",
+    "zod": "4.6.7"
   }
 }

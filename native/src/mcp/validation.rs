@@ -128,7 +128,7 @@ fn explain(schema: &Value, value: Option<&Value>, path: Vec<Value>, issues: &mut
     }
     match value {
         Some(Value::String(s)) => {
-            length(schema, &path, s.encode_utf16().count(), issues);
+            length(schema, &path, s.chars().count(), issues);
             // done has just one argument. A rejected string here failed its UUID check.
             if schema["format"] == "uuid" {
                 issues.push(Issue::Uuid {

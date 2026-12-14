@@ -90,8 +90,8 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
     send({ id, method, params });
     const schema = z.object({
       id: z.number().optional(),
-      result: z.unknown(),
-      error: z.unknown(),
+      result: z.unknown().optional(),
+      error: z.unknown().optional(),
     });
     for (;;) {
       const frame = schema.parse(

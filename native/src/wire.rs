@@ -55,7 +55,9 @@ fn nonnegative(v: Value) -> Parsed<Number> {
 }
 
 fn integer(v: Value) -> Parsed<Number> {
-    v.as_f64().filter(|n| n.fract() == 0.).ok_or(WireError)?;
+    v.as_f64()
+        .filter(|n| n.fract() == 0. && n.abs() <= 9_007_199_254_740_991.)
+        .ok_or(WireError)?;
     parse(v)
 }
 fn nonnegative_number(v: Value) -> Parsed<Number> {
@@ -93,7 +95,7 @@ fn sha(s: &str) -> bool {
     (4..=64).contains(&s.len()) && s.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
 }
 
-// Zod 3.25.76 email grammar. Recheck alongside the pin.
+// Zod 4.6.7 email grammar. Recheck alongside the pin.
 fn email(s: &str) -> bool {
     let Some((local, domain)) = s.split_once('@') else {
         return false;
@@ -130,7 +132,7 @@ fn string(
         if remove_space {
             s = trim(&s).to_owned()
         }
-        ((min..=max).contains(&s.encode_utf16().count()) && check(&s))
+        ((min..=max).contains(&s.chars().count()) && check(&s))
             .then_some(s)
             .ok_or(WireError)
     }

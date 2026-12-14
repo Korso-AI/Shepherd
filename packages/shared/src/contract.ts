@@ -84,7 +84,8 @@ export const ChangeReport = z.object({
 // Claim
 // ---------------------------------------------------------------------------
 export const Claim = z.object({
-  workItemId: z.string().uuid(),
+  // Keep accepting existing UUID-shaped IDs regardless of version bits.
+  workItemId: z.string().guid(),
   agentName: z.string(),
   human: z.string().min(1),
   intent: z.string().min(1).max(2048),
@@ -248,7 +249,7 @@ export const JoinRequest = z.object({
 
 export const JoinResponse = z.object({
   agentName: z.string(),
-  sessionId: z.string().uuid(),
+  sessionId: z.string().guid(),
   // Advertised so clients can nudge their humans to update. Optional: older
   // hubs omit them, and a hub that cannot determine its bundled client
   // version fails open by leaving them out.
@@ -260,7 +261,7 @@ export const JoinResponse = z.object({
 // work(sessionId, intent, pathGlobs[], ttlSeconds?) -> { workItemId, landscape }
 // ---------------------------------------------------------------------------
 export const WorkRequest = z.object({
-  sessionId: z.string().uuid(),
+  sessionId: z.string().guid(),
   intent: z.string().min(1).max(2048),
   pathGlobs: z.array(z.string().min(1).max(512)).min(1).max(64),
   ttlSeconds: z.number().int().positive().optional(),
@@ -268,7 +269,7 @@ export const WorkRequest = z.object({
 });
 
 export const WorkResponse = z.object({
-  workItemId: z.string().uuid(),
+  workItemId: z.string().guid(),
   landscape: Landscape,
 });
 
@@ -276,8 +277,8 @@ export const WorkResponse = z.object({
 // done(sessionId, workItemId) -> { ok: true }
 // ---------------------------------------------------------------------------
 export const DoneRequest = z.object({
-  sessionId: z.string().uuid(),
-  workItemId: z.string().uuid(),
+  sessionId: z.string().guid(),
+  workItemId: z.string().guid(),
 });
 
 export const DoneResponse = z.object({
@@ -292,7 +293,7 @@ export const DoneResponse = z.object({
 // announce(sessionId, body, target?) -> { ok: true, announcementId }
 // ---------------------------------------------------------------------------
 export const AnnounceRequest = z.object({
-  sessionId: z.string().uuid(),
+  sessionId: z.string().guid(),
   body: z.string().min(1).max(8192),
   // THE preferred addressing field: one name that reaches either kind of
   // teammate. The hub resolves it in order — a LIVE AGENT in the sender's repo
@@ -325,7 +326,7 @@ export const AnnounceResponse = z.object({
 // sync(sessionId) -> { landscape }
 // ---------------------------------------------------------------------------
 export const SyncRequest = z.object({
-  sessionId: z.string().uuid(),
+  sessionId: z.string().guid(),
   changeReport: ChangeReport.optional(),
 });
 
@@ -360,7 +361,7 @@ export const SyncAgentInput = z.object({});
 // heartbeat(sessionId) -> { ok: true }
 // ---------------------------------------------------------------------------
 export const HeartbeatRequest = z.object({
-  sessionId: z.string().uuid(),
+  sessionId: z.string().guid(),
   // Optional change report so the BACKGROUND heartbeat keeps an agent's durable
   // change records fresh (commits surface within ~one heartbeat interval, not
   // only when it next calls work/sync). Processed presence-style: it refreshes
@@ -403,7 +404,7 @@ export const HeartbeatResponse = z.object({
 // Idempotent — an unknown/already-departed session still returns { ok: true }.
 // ---------------------------------------------------------------------------
 export const LeaveRequest = z.object({
-  sessionId: z.string().uuid(),
+  sessionId: z.string().guid(),
 });
 
 export const LeaveResponse = z.object({

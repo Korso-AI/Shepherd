@@ -13,7 +13,7 @@ const ConfigSchema = z
   .object({
     // Hard-required: Hub endpoint.
     HUB_URL: z
-      .string({ required_error: "HUB_URL is required" })
+      .string({ error: "HUB_URL is required" })
       .url(
         "HUB_URL must be a full URL, e.g. https://your-shepherd-hub.example.com",
       ),
