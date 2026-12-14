@@ -46,6 +46,9 @@ export {
   ListWorkspacesResponse,
   DeleteWorkspaceResponse,
   DeleteAccountResponse,
+  RemoveMemberResponse,
+  LeaveWorkspaceResponse,
+  RevokeResponse,
   MintTokenRequest,
   MintTokenResponse,
   TokenSummary,
@@ -124,6 +127,9 @@ import type {
   ListWorkspacesResponse,
   DeleteWorkspaceResponse,
   DeleteAccountResponse,
+  RemoveMemberResponse,
+  LeaveWorkspaceResponse,
+  RevokeResponse,
   MintTokenRequest,
   MintTokenResponse,
   TokenSummary,
@@ -214,6 +220,9 @@ export type CreateWorkspaceRequestT = z.infer<typeof CreateWorkspaceRequest>;
 export type CreateWorkspaceResponseT = z.infer<typeof CreateWorkspaceResponse>;
 export type ListWorkspacesResponseT = z.infer<typeof ListWorkspacesResponse>;
 export type DeleteWorkspaceResponseT = z.infer<typeof DeleteWorkspaceResponse>;
+export type RemoveMemberResponseT = z.infer<typeof RemoveMemberResponse>;
+export type LeaveWorkspaceResponseT = z.infer<typeof LeaveWorkspaceResponse>;
+export type RevokeResponseT = z.infer<typeof RevokeResponse>;
 export type DeleteAccountResponseT = z.infer<typeof DeleteAccountResponse>;
 export type MintTokenRequestT = z.infer<typeof MintTokenRequest>;
 export type MintTokenResponseT = z.infer<typeof MintTokenResponse>;

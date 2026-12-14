@@ -33,3 +33,5 @@ nul
 
 # Local-only scratch notes — never committed/pushed (public repo).
 local/
+/tools/team/measurements/
+/native/target/

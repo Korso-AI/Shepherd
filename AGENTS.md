@@ -82,12 +82,9 @@ format:check  →  lint  →  typecheck (tsc -b --noEmit / tsc --noEmit)  →  t
 - `build` — `tsc -b` for the graph; `tsup` for the published `mcp-server`; Vite for `ui`.
 - `boundaries` — `dependency-cruiser` enforces [the import rules above](#architecture--module-boundaries).
 
-> **Current gating status.** `npm run check` runs **lint + build + test** (root `package.json`),
-> and `.github/workflows/ci.yml` runs the same on every PR and push to main (with a Postgres service
-> container for the full hub suite). There is still **no format check, no no-emit typecheck, and no
-> boundaries check**, and several dev dependencies float on `"latest"` (root + `ui`). The full pipeline
-> above is the **target**; wiring the remaining steps + pinning those deps is the next step, because
-> **a rule that isn't a failing check does not exist**.
+> **Current gating status.** `npm run check` runs lint, build, hub test typechecking and tests.
+> The PR workflows also verify the packaged MCP client and native wire contract and use disposable
+> Postgres for the hub suite. Formatting and dependency boundaries still need CI checks.
 
 ## Environment & tooling
 

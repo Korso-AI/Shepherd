@@ -43,6 +43,7 @@
 import crypto from "crypto";
 
 import type {
+  RevokeResponseT,
   CreateInviteRequestT,
   InviteByEmailResponseT,
   InviteResponseT,
@@ -347,7 +348,7 @@ export async function listEmailInvites(
 export async function revokeInvite(
   code: string,
   tenant: TenantContext,
-): Promise<{ revoked: true }> {
+): Promise<RevokeResponseT> {
   const { pool } = getContext();
   const workspaceId = requireWorkspaceId(tenant);
   requireAdmin(tenant);

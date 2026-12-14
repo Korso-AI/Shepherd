@@ -16,6 +16,10 @@ from four components:
   a component library for Korso and a self-host SPA the hub serves (see the UI
   section below).
 
+The optional [native runtime](#native-release-staging) replaces the local npm launch
+with one Rust stdio relay per agent and a shared daemon per OS user and protocol
+generation. The daemon exits after 60 idle seconds. npm remains the default.
+
 Shepherd is designed to run in **two modes**, selected **per request** (not by a
 build flag) by which credential the request carries:
 
@@ -458,6 +462,119 @@ WORKSPACE=<your-workspace>
 
 For Korso-hosted console/BFF integration notes, see
 [`docs/hosted-integration.md`](docs/hosted-integration.md).
+
+## Native team commands
+
+Use the staged native executable against a trusted console that has device login and
+management deployed. These commands are for people and do not add MCP tools.
+Run `shepherd login [--console https://your-console]`, approve the matching account
+and device, then run `shepherd team list`. Management may ask for browser approval again.
+Unset `SHEPHERD_TOKEN` and `TEAM_TOKEN` when using a paired profile.
+`SHEPHERD_PROFILE` selects the local profile (default `default`).
+
+Use the returned **team ID** for `--team`, and the workspace **slug** in repository
+configuration. With one team, a workspace command can select it and asks for typed
+confirmation before writing. With multiple teams, pass the ID. Destructive changes
+also require the indicated team, account or token ID.
+
+```text
+shepherd team create "Example"
+shepherd team invite person@example.org --team ID
+shepherd team invite --link --days 7 --uses 1 --team ID
+shepherd team invites --team ID
+shepherd team revoke-invite --team ID
+shepherd team members --team ID
+shepherd team role ACCOUNT admin --team ID
+shepherd team role ACCOUNT member --team ID
+shepherd team transfer ACCOUNT --team ID
+shepherd team remove ACCOUNT --team ID
+shepherd team leave --team ID
+shepherd team delete --team ID
+shepherd status --team ID
+shepherd announce "Review ready" --repo app --target AGENT --team ID
+shepherd feedback suggestion "More filters" --team ID
+shepherd token list
+shepherd token create "Local agent"
+shepherd token revoke TOKEN_ID
+```
+
+Email failure never creates a link automatically. Keep the generated invitation URL
+private. Omit either link limit to use the hub defaults. The invites list covers
+pending email invitations. To revoke a link, paste its code at the prompt.
+`shepherd team accept` also prompts for the code and opens the signed-in browser flow.
+`shepherd account delete` opens the browser confirmation page. `shepherd billing`
+opens `/shepherd`. On the board, select Config → Billing. Consoles with the
+new account page also offer billing at `/shepherd/account`. After
+[cutover](docs/hosted-integration.md#dashboard-cutover), `/shepherd` must
+open the account home with access to Billing.
+Browser commands use the paired console or, without a pairing, https://korsoai.com.
+
+Token commands and feedback use account scope unless given `--team ID`.
+Token creation writes the only cleartext copy to the profile's OS credential store
+under service `com.korsoai.shepherd` and prints the entry name and token ID.
+Revoke from the same profile to clear that local entry. To remove a paired device,
+run `shepherd logout` or use the console's `/shepherd/device` page. Revoking an
+agent token alone leaves management access intact.
+
+With self-hosted `HUB_URL` and `TEAM_TOKEN`, use only `status`, `announce`
+and `feedback`, omitting `--team`. Announcement repo and target filters are
+optional. Feedback kinds are `bug`, `suggestion` and `other`. Status returns
+the workspace landscape as JSON, including member and operator announcements.
+
+## Native release staging
+
+The manual [staging workflow](.github/workflows/native-release.yml) on main runs the
+native coordination suite with a disposable database, builds locked binaries for
+Windows x64, macOS x64 and arm64, and Linux x64 and arm64, then exercises installation,
+upgrade and restore in temporary profiles. Nothing is published. Keep the npm
+`shepherd`, `shepherd-mcp` and `shepherd-inbox-hook` commands available.
+
+Before dispatch, restrict the `native-staging` environment to reviewed main commits
+and require release approval. Configure an Ed25519 PKCS#8 PEM secret named
+`SHEPHERD_RELEASE_SIGNING_KEY` and the corresponding SPKI PEM variable
+`SHEPHERD_RELEASE_PUBLIC_KEY`. Distribute the public key separately through a
+trusted channel. Each staged executable has a signed SHA-256 manifest binding its
+version and target. The signature authenticates the release identity. OS code signing
+and macOS notarization are separate from this check. See the
+[verification and rollback steps](docs/shepherd-mcp-quickstart.md#native-pilot).
+
+### Release evidence
+
+On a clean machine with Node 22, Git and the Rust toolchain from the workflow, run
+`npm ci` and build with `cargo build --release --locked --manifest-path native/Cargo.toml`.
+Set `SHEPHERD_NATIVE_BIN` to the absolute release executable. Run
+`npx tsx tools/team/measure.ts legacy` and `npx tsx tools/team/measure.ts native`
+on the same machine. Each prints its JSON report path. Copy these to `legacy.json`
+and `native.json` in a scratch checkout before running
+`npx tsx tools/team/artifacts.ts gate <executable> <version>`. The legacy run
+warms an isolated npm cache with the published package and runs offline thereafter.
+`--quick --count=8` is a smoke check only.
+
+- Both runs use the same loopback fixture and 1, 8, 32 and 64 clients. At 64 the
+  startup time includes a 50-second pause halfway through to replenish the single
+  token budget. The real hub's 64-client scenario remains an overload test.
+- After two heartbeat intervals and two observed beats per client, take 300
+  one-second samples. Compare median and peak private resident MiB within one OS.
+  Windows uses WorkingSetPrivate including console hosts. Linux sums smaps_rollup
+  private clean, dirty and huge pages. macOS counts private resident pages through
+  proc_regioninfo. The pinned process family includes launchers, wrappers and the
+  daemon once. Track late descendants by PID and start time. Five consecutive
+  observations trigger a native wrapper failure or restart the baseline window
+  with that process pinned. A second baseline expansion fails the run. Short-lived
+  descendants are counted separately. CPU is cumulative
+  process time consumed by the pinned family over the window in milliseconds,
+  subject to the platform's timer precision.
+- Inspect startup to connection, concurrent MCP tools/list latency, up to four
+  simultaneous sync calls reporting a dirty Git file, an equal burst of inbox
+  hooks and three sequential open/close timings. All durations are milliseconds.
+
+**Keep npm as the default** until all five targets have complete evidence, the
+reference Windows median is below 100 MiB at 32, and the median at 32 falls by at
+least half on each target. The halving threshold is the staging interpretation of
+a substantial reduction. Review reports for missed timing, regressions or wrappers.
+Also verify two separate hosts under load, mixed legacy/native coordination and
+rollback before any manual rollout. The automated coordination suite uses local
+peers. Retain the prior executable, manifest and client backups through the pilot.
 
 ## License
 

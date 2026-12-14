@@ -60,3 +60,11 @@ jobs:
         run: npm test
         env:
           TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/shepherd_test
+
+      - name: Build legacy MCP package
+        run: npm run build -w @korso/shepherd
+
+      - name: Legacy team coordination reference
+        run: npx vitest run --config vitest.native.config.ts tools/team/teamReference.test.ts
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/shepherd_test

@@ -1,0 +1,86 @@
+name: Stage native Shepherd
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    uses: ./.github/workflows/native.yml
+  stage:
+    if: github.ref == 'refs/heads/main'
+    needs: acceptance
+    environment: native-staging
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, target: win32-x64, suffix: ".exe" }
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+          - { runner: macos-15, target: darwin-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -b packages/shared
+      - run: npm run build -w @korso/shepherd
+      # npm ci can run before the workspace bin targets exist.
+      - run: npm rebuild @korso/shepherd --offline
+      - run: rustup toolchain install 1.93.1 --profile minimal
+      - run: cargo +1.93.1 test --locked --manifest-path native/Cargo.toml --test install
+      - run: cargo +1.93.1 build --release --locked --manifest-path native/Cargo.toml
+      - name: Stage the locked build
+        run: |
+          version=$(cargo +1.93.1 metadata --manifest-path native/Cargo.toml --locked --no-deps --format-version 1 | node -p "JSON.parse(require('fs').readFileSync(0)).packages.find(p=>p.name==='shepherd').version")
+          file="shepherd-$version-${{ matrix.target }}${{ matrix.suffix }}"
+          cp "native/target/release/shepherd${{ matrix.suffix }}" "$file"
+          echo "FILE=$file" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "SHEPHERD_NATIVE_BIN=$(node -p "require('path').resolve('$file')")" >> "$GITHUB_ENV"
+      - name: Sign digest with protected staging identity
+        env:
+          SHEPHERD_RELEASE_SIGNING_KEY: ${{ secrets.SHEPHERD_RELEASE_SIGNING_KEY }}
+          SHEPHERD_RELEASE_PUBLIC_KEY: ${{ vars.SHEPHERD_RELEASE_PUBLIC_KEY }}
+        run: node --import tsx tools/team/artifacts.ts sign "$FILE" "$VERSION"
+      - name: Verify staged binary and exercise installer against disposable settings
+        env:
+          SHEPHERD_RELEASE_PUBLIC_KEY: ${{ vars.SHEPHERD_RELEASE_PUBLIC_KEY }}
+        run: |
+          node --import tsx tools/team/artifacts.ts verify "$FILE" "$VERSION"
+          npx vitest run --config vitest.native.config.ts tools/team/artifacts.test.ts tools/team/measure.test.ts
+      - name: Compare against the published npm launchers
+        run: |
+          for kind in legacy native; do
+            status=0
+            node --import tsx tools/team/measure.ts "$kind" | tee "$kind.log" || status=$?
+            report=$(sed -n 's/^Benchmark report //p' "$kind.log" | tr -d '\r')
+            cp "$report" "$kind.json"
+            if [ "$status" != 0 ]; then exit "$status"; fi
+          done
+          node --import tsx tools/team/artifacts.ts gate "$FILE" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.target }}
+          path: |
+            legacy.json
+            native.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-${{ matrix.target }}
+          path: |
+            ${{ env.FILE }}
+            ${{ env.FILE }}.manifest.json
+          if-no-files-found: error

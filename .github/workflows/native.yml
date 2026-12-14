@@ -1,0 +1,47 @@
+name: Native runtime
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  coordination:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: shepherd_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/shepherd_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build -w @korso/shepherd
+      # npm ci can run before the workspace bin targets exist.
+      - run: npm rebuild @korso/shepherd --offline
+      - run: npm run wire:check
+      - run: rustup toolchain install 1.93.1 --profile minimal
+      - run: cargo +1.93.1 test --locked --manifest-path native/Cargo.toml
+      - run: cargo +1.93.1 build --release --locked --manifest-path native/Cargo.toml
+      - name: Local peers (separate hosts required for release evidence)
+        run: npx vitest run --config vitest.native.config.ts

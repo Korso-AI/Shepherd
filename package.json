@@ -20,19 +20,22 @@
     "check": "npm run lint && npm run build && npm run typecheck:test && npm test",
     "dev:hub": "tsx --env-file-if-exists=.env watch packages/hub/src/index.ts",
     "dev:mcp": "tsx --env-file-if-exists=.env packages/mcp-server/src/index.ts",
-    "migrate": "tsx --env-file-if-exists=.env packages/hub/src/migrate.ts"
+    "migrate": "tsx --env-file-if-exists=.env packages/hub/src/migrate.ts",
+    "wire": "tsx tools/team/wire.ts",
+    "wire:check": "tsx tools/team/wire.ts --check"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "latest",
-    "@types/pg": "latest",
+    "@types/node": "26.0.1",
+    "@types/pg": "8.20.0",
     "eslint": "^10.6.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-react-hooks": "^7.1.1",
     "prettier": "^3.9.4",
-    "tsx": "latest",
+    "tsx": "4.22.4",
     "typescript": "^5",
     "typescript-eslint": "^8.63.0",
-    "vitest": "latest"
+    "vitest": "4.1.12",
+    "zod": "4.6.7"
   }
 }
