@@ -264,16 +264,22 @@ fn browser_path(strings: &[&str]) -> io::Result<Option<String>> {
     Ok(match strings {
         ["team", "accept"] => Some(format!("/shepherd/join/{}", code()?)),
         ["account", "delete"] => Some("/shepherd/account/delete".into()),
-        ["billing"] => Some("/shepherd/account".into()),
+        ["billing"] => {
+            eprintln!(
+                "On the board, select Config, then Billing. On the account page, select Billing."
+            );
+            Some("/shepherd".into())
+        }
         _ => None,
     })
 }
 
 #[test]
-fn billing_opens_account_page() {
-    assert_eq!(
-        browser_path(&["billing"]).unwrap().as_deref(),
-        Some("/shepherd/account")
-    );
+fn billing_uses_the_shared_entry_for_legacy_board_and_migrated_account_home() {
+    let path = browser_path(&["billing"]).unwrap().unwrap();
+    for console in ["https://legacy.example", "https://migrated.example"] {
+        let target = url::Url::parse(&format!("{console}{path}")).unwrap();
+        assert_eq!(target.as_str(), format!("{console}/shepherd"));
+    }
     assert!(browser_path(&["billing", "extra"]).unwrap().is_none());
 }

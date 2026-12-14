@@ -34,6 +34,11 @@ latest deployment failed and the live `/shepherd` check returned 404.
 Keep shipping the self-host dashboard, UI package and publishing workflow.
 Keep the npm MCP release and all previously published versions available.
 
+Keep `/shepherd` as the stable entry for `shepherd billing`. Verify Config →
+Billing on the legacy board. When migrating, serve the account home at
+`/shepherd` or redirect it to `/shepherd/account` and verify Billing there.
+This lets the same CLI work across upgrades and rollbacks.
+
 Before removing either dashboard, identify every consumer and verify the
 deployed console revision. With two test accounts, check sign-in, recovery,
 old invite links, device revocation, team permissions, account deletion,

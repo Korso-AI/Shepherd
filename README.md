@@ -503,8 +503,10 @@ private. Omit either link limit to use the hub defaults. The invites list covers
 pending email invitations. To revoke a link, paste its code at the prompt.
 `shepherd team accept` also prompts for the code and opens the signed-in browser flow.
 `shepherd account delete` opens the browser confirmation page. `shepherd billing`
-targets `/shepherd/account` on consoles with the new billing page. The hosted
-cutover is pending ([release checks](docs/hosted-integration.md#dashboard-cutover)).
+opens `/shepherd`. On the board, select Config → Billing. Consoles with the
+new account page also offer billing at `/shepherd/account`. After
+[cutover](docs/hosted-integration.md#dashboard-cutover), `/shepherd` must
+open the account home with access to Billing.
 Browser commands use the paired console or, without a pairing, https://korsoai.com.
 
 Token commands and feedback use account scope unless given `--team ID`.
