@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## Unreleased
 
+### Fixed
+
+- The native runtime no longer tells an up-to-date machine to update every
+  day. It compared its own version (0.1.0) with the npm package's (0.12.0).
+  The hub now advertises the latest native version, the release that
+  `npx -y @korso/shepherd@latest install` downloads, beside the npm one, plus
+  an optional `MIN_NATIVE_VERSION` floor. A native client compares itself only
+  with these, and names that install command when it is behind. Native 0.1.0
+  keeps the false notice until a native release with this fix is installed;
+  that release stays quiet until the hub is deployed.
+
 ## [@korso/shepherd 0.12.0](https://www.npmjs.com/package/@korso/shepherd/v/0.12.0) — 2026-12-14
 
 ### Added

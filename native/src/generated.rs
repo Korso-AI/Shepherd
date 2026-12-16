@@ -263,6 +263,10 @@ object! { JoinResponse {
     latest_client_version: Option<String> => optional("latestClientVersion", parse),
     #[serde(skip_serializing_if = "Option::is_none")]
     minimum_client_version: Option<String> => optional("minimumClientVersion", parse),
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_native_version: Option<String> => optional("latestNativeVersion", parse),
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minimum_native_version: Option<String> => optional("minimumNativeVersion", parse),
 } }
 
 object! { Landscape {

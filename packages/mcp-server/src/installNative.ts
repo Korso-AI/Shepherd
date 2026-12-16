@@ -5,13 +5,13 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { releaseTarget, verifyArtifact } from "./nativeRelease.js";
-import { PACKAGE_VERSION } from "./version.js";
+import { NATIVE_VERSION, PACKAGE_VERSION } from "./version.js";
 
 // Pin the signing identity independently of the release asset server.
 const key = `-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEA67RJM8vnT3ryhqXZIg5o2oPIiLoHUw3U0dVk1nEqGf8=
 -----END PUBLIC KEY-----`;
-const version = "0.1.0";
+const version = NATIVE_VERSION;
 const files = {
   codex: ".codex/config.toml",
   claude: ".claude.json",

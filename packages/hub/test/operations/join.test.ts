@@ -147,7 +147,7 @@ describe.skipIf(!dbAvailable)(
       );
     });
 
-    it("advertises the bundled client version, and no minimum by default", async () => {
+    it("advertises the bundled npm and native versions, and no minimum by default", async () => {
       const result = await join(
         {
           workspace: WS_SLUG,
@@ -161,14 +161,19 @@ describe.skipIf(!dbAvailable)(
 
       // Baked from the monorepo's mcp-server package.json at build time.
       expect(result.latestClientVersion).toMatch(/^\d+\.\d+\.\d+/);
+      expect(result.latestNativeVersion).toMatch(/^\d+\.\d+\.\d+/);
       expect(result.minimumClientVersion).toBeUndefined();
+      expect(result.minimumNativeVersion).toBeUndefined();
     });
 
-    it("advertises MIN_CLIENT_VERSION as the minimum when configured", async () => {
+    it("advertises each runtime's configured minimum separately", async () => {
       resetContext();
       initContext({
         pool: appPool,
-        config: makeTestConfig({ MIN_CLIENT_VERSION: "0.10.0" }),
+        config: makeTestConfig({
+          MIN_CLIENT_VERSION: "0.10.0",
+          MIN_NATIVE_VERSION: "0.1.0",
+        }),
       });
       try {
         const result = await join(
@@ -182,6 +187,7 @@ describe.skipIf(!dbAvailable)(
           tenant,
         );
         expect(result.minimumClientVersion).toBe("0.10.0");
+        expect(result.minimumNativeVersion).toBe("0.1.0");
       } finally {
         resetContext();
         initContext({ pool: appPool, config: makeTestConfig() });

@@ -28,8 +28,10 @@ impl Session {
         let active = self.active.as_ref()?;
         let valid =
             |s: &&str| s.len() <= 64 && !s.contains(char::is_control) && version(s).is_some();
-        let latest = active.latest_client_version.as_deref().filter(valid);
-        let minimum = active.minimum_client_version.as_deref().filter(valid);
+        // The native runtime is versioned apart from @korso/shepherd on npm, so
+        // compare only against the native versions; the client ones are npm's.
+        let latest = active.latest_native_version.as_deref().filter(valid);
+        let minimum = active.minimum_native_version.as_deref().filter(valid);
         if latest.is_none() && minimum.is_none() {
             return None;
         }
@@ -40,7 +42,7 @@ impl Session {
             .launch
             .home
             .as_ref()
-            .map(|h| h.join(".shepherd/update-nudge.json"));
+            .map(|h| h.join(".shepherd/native-update-nudge.json"));
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()?
@@ -66,13 +68,13 @@ impl Session {
             {
                 return None;
             }
-            format!("Update available: @korso/shepherd {latest} (this machine runs {VERSION}).")
+            format!("Update available: native Shepherd {latest} (this machine runs {VERSION}).")
         };
         if let Some(file) = path {
             let _ = write_json(&file, json!({"latest":latest.unwrap_or(VERSION),"at":now}));
         }
         Some(format!(
-            "[shepherd] {message} Let your human know, and suggest the update command that matches how Shepherd is installed on this machine (global npm, an npx cache, a version manager, …)."
+            "[shepherd] {message} Let your human know, and suggest `npx -y @korso/shepherd@latest install`, which installs the latest native release."
         ))
     }
 }

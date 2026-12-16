@@ -182,7 +182,7 @@ async fn hosted_choice_redaction_and_version() {
         ),
         "/join" => (
             200,
-            json!({"sessionId":PRIVATE,"agentName":"unit","latestClientVersion":"9.9.9"}),
+            json!({"sessionId":PRIVATE,"agentName":"unit","latestNativeVersion":"9.9.9"}),
         ),
         _ => (
             200,
@@ -229,6 +229,47 @@ async fn hosted_choice_redaction_and_version() {
             .to_string()
             .contains("Update available")
     );
+}
+async fn first_sync(versions: Value) -> String {
+    let h = hub(move |path, _, _| match path {
+        "/join" => {
+            let mut body = joined();
+            body.as_object_mut()
+                .unwrap()
+                .extend(versions.as_object().unwrap().clone());
+            (200, body)
+        }
+        _ => (
+            200,
+            json!({"landscape":{"conflicts":[],"activeClaims":[],"announcements":[]}}),
+        ),
+    });
+    let tmp = fixture(true);
+    let mut s = session::open(context(&tmp, &h)).await;
+    let text = invoke(&mut s, rpc("sync")).await.to_string();
+    assert!(text.contains("ANNOUNCEMENTS: none"));
+    text
+}
+#[tokio::test]
+async fn update_notice_compares_native_versions_only() {
+    // The npm package's versions (0.12.0 when native was 0.1.0) say nothing
+    // about the native runtime, which is versioned apart.
+    let npm =
+        first_sync(json!({"latestClientVersion":"99.0.0","minimumClientVersion":"99.0.0"})).await;
+    assert!(!npm.contains("[shepherd]"));
+    let up_to_date = first_sync(
+        json!({"latestClientVersion":"99.0.0","latestNativeVersion":env!("CARGO_PKG_VERSION")}),
+    )
+    .await;
+    assert!(!up_to_date.contains("[shepherd]"));
+    let behind =
+        first_sync(json!({"latestClientVersion":"0.0.1","latestNativeVersion":"99.0.0"})).await;
+    assert!(
+        behind.contains("Update available: native Shepherd 99.0.0")
+            && behind.contains("npx -y @korso/shepherd@latest install")
+    );
+    let below = first_sync(json!({"minimumNativeVersion":"99.0.0"})).await;
+    assert!(below.contains("below the minimum supported version 99.0.0"));
 }
 #[tokio::test]
 async fn elicitation_is_session_local_and_requires_accept() {
