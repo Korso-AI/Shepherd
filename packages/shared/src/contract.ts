@@ -255,6 +255,11 @@ export const JoinResponse = z.object({
   // version fails open by leaving them out.
   latestClientVersion: z.string().optional(),
   minimumClientVersion: z.string().optional(),
+  // The native runtime is versioned apart from the npm package, so a native
+  // client compares itself against these and ignores the two above. Older hubs
+  // omit them, which leaves native clients quiet.
+  latestNativeVersion: z.string().optional(),
+  minimumNativeVersion: z.string().optional(),
 });
 
 // ---------------------------------------------------------------------------

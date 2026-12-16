@@ -126,6 +126,8 @@ function setup(opts?: {
     sessionId: string;
     latestClientVersion?: string;
     minimumClientVersion?: string;
+    latestNativeVersion?: string;
+    minimumNativeVersion?: string;
   };
   joinError?: Error;
   joinNeverResolves?: boolean;
@@ -680,9 +682,12 @@ describe("registerTools", () => {
       sessionId: "00000000-0000-0000-0000-000000000009",
       latestClientVersion: "9.9.9",
       minimumClientVersion: "9.0.0",
+      // The native runtime's versions are not this npm client's to compare.
+      latestNativeVersion: "0.1.0",
+      minimumNativeVersion: "0.1.0",
     };
 
-    it("appends the nudge to the first successful result, with the advertised versions", async () => {
+    it("appends the nudge to the first successful result, with the advertised npm versions", async () => {
       const updateNudge = vi.fn(() => "NUDGE-LINE");
       const { mockPost, tools, ready } = setup({
         join: JOIN_WITH_VERSIONS,

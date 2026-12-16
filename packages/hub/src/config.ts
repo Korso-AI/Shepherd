@@ -76,7 +76,10 @@ const ConfigSchema = z
     // join (see operations/join.ts + clientVersion.ts). Clients below it warn
     // their human every session instead of respecting the nudge cooldown.
     // OPTIONAL and inert: unset means no minimum is advertised.
+    // MIN_CLIENT_VERSION is an npm package version (@korso/shepherd);
+    // MIN_NATIVE_VERSION is a native runtime version, versioned apart.
     MIN_CLIENT_VERSION: z.string().min(1).optional(),
+    MIN_NATIVE_VERSION: z.string().min(1).optional(),
     // Email invites (POST /workspaces/:id/invites/email) are an OPTIONAL feature:
     // unset RESEND_API_KEY and the endpoint 501s rather than the Hub refusing to
     // boot — self-host operators who don't want it just skip these three vars.
