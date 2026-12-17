@@ -154,15 +154,20 @@ async function initialize(home: string, command: Command, nativePath?: string) {
   const env = fixtureEnvironment(home);
   const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path")!;
   env[pathKey] = resolve("node_modules/.bin") + delimiter + env[pathKey];
-  const peer = launch(command, home, {
-    ...env,
-    HUB_URL: hub.origin,
-    TEAM_TOKEN: token,
-    WORKSPACE: "memory",
-    HUMAN: "smoke",
-    SHEPHERD_GENERATION: String(randomInt(1, 65536)),
-    SHEPHERD_NO_AUTO_HOOKS: "1",
-  });
+  const peer = launch(
+    command,
+    home,
+    {
+      ...env,
+      HUB_URL: hub.origin,
+      TEAM_TOKEN: token,
+      WORKSPACE: "memory",
+      HUMAN: "smoke",
+      SHEPHERD_GENERATION: String(randomInt(1, 65536)),
+      SHEPHERD_NO_AUTO_HOOKS: "1",
+    },
+    "smoke",
+  );
   try {
     await peer.initialize(nativePath ? undefined : PACKAGE_VERSION);
   } finally {

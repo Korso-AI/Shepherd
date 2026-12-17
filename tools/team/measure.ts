@@ -75,7 +75,12 @@ export function summarize(samples: number[][]): {
 }
 
 /** Launch a disposable stdio MCP client and check initialization and discovery. */
-export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
+export function launch(
+  command: Command,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  label: string,
+) {
   const child = spawn(command.file, command.args, {
     cwd,
     env,
@@ -95,6 +100,7 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
     method: string,
     params?: object,
   ): Promise<unknown> {
+    const sent = performance.now();
     send({ id, method, params });
     const schema = z.object({
       id: z.number().optional(),
@@ -102,14 +108,39 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
       error: z.unknown().optional(),
     });
     for (;;) {
-      const frame = schema.parse(
-        await readFrame(lines, "Benchmark MCP client"),
-      );
+      let next: unknown;
+      try {
+        next = await readFrame(
+          lines,
+          `Benchmark MCP client ${label} ${method}`,
+        );
+      } catch (error) {
+        throw await requestFailure(error, sent);
+      }
+      const frame = schema.parse(next);
       if (frame.id !== id) continue;
       if (frame.error !== undefined || frame.result === undefined)
         throw new Error("MCP request failed: " + method);
       return frame.result;
     }
+  }
+  // Name the wait and the child's state, never its output or stderr.
+  async function requestFailure(error: unknown, sent: number) {
+    const waitedMs = Math.round(performance.now() - sent);
+    const timeout = new AbortController();
+    await Promise.race([
+      closed,
+      delay(1000, undefined, { signal: timeout.signal }).catch(() => {}),
+    ]);
+    timeout.abort();
+    const state =
+      child.exitCode !== null
+        ? "exit code " + child.exitCode
+        : child.signalCode !== null
+          ? "signal " + child.signalCode
+          : "still running";
+    const reason = error instanceof Error ? error.message : "request failed";
+    return new Error(`${reason} after ${waitedMs} ms (${state})`);
   }
   return {
     pid: child.pid,
@@ -354,10 +385,12 @@ async function churn(run: Run) {
   const churnMs: number[] = [];
   for (let i = 0; i < 3; i++) {
     const start = performance.now();
-    const peer = launch(run.command, run.cwd, {
-      ...run.env,
-      HUMAN: "churn-" + i,
-    });
+    const peer = launch(
+      run.command,
+      run.cwd,
+      { ...run.env, HUMAN: "churn-" + i },
+      "churn " + i,
+    );
     try {
       await peer.initialize(run.nativePath ? undefined : legacyVersion);
     } finally {
@@ -383,10 +416,12 @@ async function measureSize(run: Run, count: number) {
       const wave = Array.from(
         { length: Math.min(waveSize, count - start) },
         (_, offset) =>
-          launch(run.command, run.cwd, {
-            ...run.env,
-            HUMAN: "memory-peer-" + (start + offset),
-          }),
+          launch(
+            run.command,
+            run.cwd,
+            { ...run.env, HUMAN: "memory-peer-" + (start + offset) },
+            `peer ${start + offset} of ${count}`,
+          ),
       );
       peers.push(...wave);
       await Promise.all(
