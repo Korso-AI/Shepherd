@@ -48,10 +48,10 @@ const windows = process.platform === "win32";
 // The published client starts a process ancestry probe at every launch. With
 // no WMIC on windows-2025 each probe is a PowerShell CIM query bounded at 15s,
 // and the next wave launches long before they finish. On the 4-vCPU hosted
-// runner up to 20 overlap, and later launches answered initialize after a p50
-// of 4.7-6.5s, a p90 of 9.8-12.5s and a maximum of 15.5s, past the 15s frame
-// timeout. Allow three times that tail for the handshake only. Every other
-// request keeps 15s, and a hung client still fails.
+// runner up to 20 overlap. Across 443 benchmark launches there, initialize
+// took a median of 6.0s, a p90 of 10.1s and at most 15.5s, six of them past
+// the 15s frame timeout. Allow three times that tail for the handshake only.
+// Every other request keeps 15s, and a hung client still fails.
 const initializeTimeoutMs = windows ? 45_000 : 15_000;
 
 /** Compare a completed sample with its one-based scheduled tick. */
