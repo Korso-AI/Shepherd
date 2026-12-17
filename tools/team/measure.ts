@@ -231,11 +231,22 @@ async function until(
 type Run = {
   command: Command;
   nativePath?: string;
+  /** The legacy npm cache of each slot of a wave (see prepare). */
+  caches?: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
   hub: Awaited<ReturnType<typeof fixtureHub>>;
   quick: boolean;
 };
+
+/** A launch's environment, reading the npm cache of its slot in a wave. */
+function launchEnv(run: Run, slot: number, extra: NodeJS.ProcessEnv = {}) {
+  return {
+    ...run.env,
+    ...extra,
+    ...(run.caches ? { npm_config_cache: run.caches[slot] } : {}),
+  };
+}
 
 async function collectRun(run: Run, peers: number[], families: ProcessRow[][]) {
   const count = peers.length;
@@ -382,10 +393,10 @@ async function bursts(fixture: Run, peers: ReturnType<typeof launch>[]) {
     : npxCommand(["shepherd-inbox-hook", "codex"]);
   const hookStart = performance.now();
   await Promise.all(
-    group.map(() => {
+    group.map((_, slot) => {
       const task = run(hook.file, hook.args, {
         cwd: fixture.cwd,
-        env: fixture.env,
+        env: launchEnv(fixture, slot),
         windowsHide: true,
         timeout: 30000,
       });
@@ -411,7 +422,7 @@ async function churn(run: Run) {
     const peer = launch(
       run.command,
       run.cwd,
-      { ...run.env, HUMAN: "churn-" + i },
+      launchEnv(run, 0, { HUMAN: "churn-" + i }),
       "churn " + i,
     );
     try {
@@ -442,7 +453,9 @@ async function measureSize(run: Run, count: number) {
           launch(
             run.command,
             run.cwd,
-            { ...run.env, HUMAN: "memory-peer-" + (start + offset) },
+            launchEnv(run, offset, {
+              HUMAN: "memory-peer-" + (start + offset),
+            }),
             `peer ${start + offset} of ${count}`,
           ),
       );
@@ -527,7 +540,7 @@ async function main() {
       SHEPHERD_INBOX_DIR: join(home, "inbox"),
       PROGRAM: "team-memory",
     };
-    const launcher = await prepare(kind, root, cwd, env);
+    const launcher = await prepare(kind, root, cwd, env, waveSize);
     const cases: Awaited<ReturnType<typeof measureSize>>[] = [];
     const evidence = {
       kind,
