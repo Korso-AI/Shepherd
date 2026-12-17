@@ -45,6 +45,14 @@ const windowMs = 300_000;
 const waveSize = 4;
 const mib = 1024 ** 2;
 const windows = process.platform === "win32";
+// The published client starts a process ancestry probe at every launch. With
+// no WMIC on windows-2025 each probe is a PowerShell CIM query bounded at 15s,
+// and the next wave launches long before they finish. On the 4-vCPU hosted
+// runner up to 20 overlap. Across 443 benchmark launches there, initialize
+// took a median of 6.0s, a p90 of 10.1s and at most 15.5s, six of them past
+// the 15s frame timeout. Allow three times that tail for the handshake only.
+// Every other request keeps 15s, and a hung client still fails.
+const initializeTimeoutMs = windows ? 45_000 : 15_000;
 
 /** Compare a completed sample with its one-based scheduled tick. */
 export function onSchedule(index: number, elapsedMs: number) {
@@ -75,7 +83,12 @@ export function summarize(samples: number[][]): {
 }
 
 /** Launch a disposable stdio MCP client and check initialization and discovery. */
-export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
+export function launch(
+  command: Command,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  label: string,
+) {
   const child = spawn(command.file, command.args, {
     cwd,
     env,
@@ -85,8 +98,14 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
     Symbol.asyncIterator
   ]();
   const closed = new Promise<void>((done) => child.once("close", () => done()));
-  child.on("error", () => child.stdout.destroy());
-  child.stdin.on("error", () => child.stdout.destroy());
+  // Error codes such as EPIPE carry no client output.
+  let pipeError: string | undefined;
+  const failPipe = (source: string) => (error: NodeJS.ErrnoException) => {
+    pipeError ??= `${source} ${error.code ?? "error"}`;
+    child.stdout.destroy();
+  };
+  child.on("error", failPipe("spawn"));
+  child.stdin.on("error", failPipe("stdin"));
   child.stderr.resume();
   const send = (message: object) =>
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
@@ -94,7 +113,9 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
     id: number,
     method: string,
     params?: object,
+    timeoutMs?: number,
   ): Promise<unknown> {
+    const sent = performance.now();
     send({ id, method, params });
     const schema = z.object({
       id: z.number().optional(),
@@ -102,14 +123,42 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
       error: z.unknown().optional(),
     });
     for (;;) {
-      const frame = schema.parse(
-        await readFrame(lines, "Benchmark MCP client"),
-      );
+      let next: unknown;
+      try {
+        next = await readFrame(
+          lines,
+          `Benchmark MCP client ${label} ${method}`,
+          timeoutMs,
+        );
+      } catch (error) {
+        throw await requestFailure(error, sent);
+      }
+      const frame = schema.parse(next);
       if (frame.id !== id) continue;
       if (frame.error !== undefined || frame.result === undefined)
         throw new Error("MCP request failed: " + method);
       return frame.result;
     }
+  }
+  // Name the wait and the child's state, never its output or stderr.
+  async function requestFailure(error: unknown, sent: number) {
+    const waitedMs = Math.round(performance.now() - sent);
+    const timeout = new AbortController();
+    await Promise.race([
+      closed,
+      delay(1000, undefined, { signal: timeout.signal }).catch(() => {}),
+    ]);
+    timeout.abort();
+    const state = [
+      child.exitCode !== null
+        ? "exit code " + child.exitCode
+        : child.signalCode !== null
+          ? "signal " + child.signalCode
+          : "still running",
+      ...(pipeError ? [pipeError] : []),
+    ].join(", ");
+    const reason = error instanceof Error ? error.message : "request failed";
+    return new Error(`${reason} after ${waitedMs} ms (${state})`);
   }
   return {
     pid: child.pid,
@@ -123,11 +172,16 @@ export function launch(command: Command, cwd: string, env: NodeJS.ProcessEnv) {
       const info = z
         .object({ serverInfo: z.object({ version: z.string() }) })
         .parse(
-          await request(1, "initialize", {
-            protocolVersion: "2025-03-26",
-            capabilities: {},
-            clientInfo: { name: "shepherd-memory", version: "1.0.0" },
-          }),
+          await request(
+            1,
+            "initialize",
+            {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "shepherd-memory", version: "1.0.0" },
+            },
+            initializeTimeoutMs,
+          ),
         );
       if (
         expectedVersion !== undefined &&
@@ -354,10 +408,12 @@ async function churn(run: Run) {
   const churnMs: number[] = [];
   for (let i = 0; i < 3; i++) {
     const start = performance.now();
-    const peer = launch(run.command, run.cwd, {
-      ...run.env,
-      HUMAN: "churn-" + i,
-    });
+    const peer = launch(
+      run.command,
+      run.cwd,
+      { ...run.env, HUMAN: "churn-" + i },
+      "churn " + i,
+    );
     try {
       await peer.initialize(run.nativePath ? undefined : legacyVersion);
     } finally {
@@ -383,10 +439,12 @@ async function measureSize(run: Run, count: number) {
       const wave = Array.from(
         { length: Math.min(waveSize, count - start) },
         (_, offset) =>
-          launch(run.command, run.cwd, {
-            ...run.env,
-            HUMAN: "memory-peer-" + (start + offset),
-          }),
+          launch(
+            run.command,
+            run.cwd,
+            { ...run.env, HUMAN: "memory-peer-" + (start + offset) },
+            `peer ${start + offset} of ${count}`,
+          ),
       );
       peers.push(...wave);
       await Promise.all(
