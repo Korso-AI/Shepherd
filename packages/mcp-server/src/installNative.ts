@@ -59,7 +59,7 @@ async function download(name: string, limit: number) {
   return Buffer.concat(chunks);
 }
 
-// Both 0.1.0 Linux executables import GLIBC_2.39 symbols.
+// The Linux executables are built on Ubuntu 24.04 and import GLIBC_2.39 symbols.
 export function requireGlibc(value: unknown) {
   const match = typeof value === "string" && /^(\d+)\.(\d+)/.exec(value);
   if (
@@ -68,7 +68,7 @@ export function requireGlibc(value: unknown) {
   )
     return;
   throw new Error(
-    "Native Shepherd 0.1.0 needs glibc 2.39 or newer on Linux. Keep the npm launcher.",
+    `Native Shepherd ${version} needs glibc 2.39 or newer on Linux. Keep the npm launcher.`,
   );
 }
 

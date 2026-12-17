@@ -18,10 +18,10 @@ The marker names the workspace and wins over the `WORKSPACE` env var. `WORKSPACE
 
 ## 1. Install
 
-Native 0.1.0 supports Windows x64, macOS x64 and arm64, and Linux x64 and
+Native 0.1.1 supports Windows x64, macOS x64 and arm64, and Linux x64 and
 arm64 with glibc 2.39 or newer. Keep using npm on older Linux systems.
 If Shepherd already works on your machine, you can switch to the shared native
-runtime with `npx -y @korso/shepherd@0.12.0 install`. It detects existing
+runtime with `npx -y @korso/shepherd@0.12.1 install`. It detects existing
 Shepherd entries in Codex, Claude Code, Cursor and Pi. To choose clients
 explicitly, append their names, such as `install codex claude`.
 The installer verifies the release signature and digest before running the
