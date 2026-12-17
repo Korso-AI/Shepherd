@@ -17,11 +17,11 @@ or you deploy one first: see
 ## Native pilot
 
 For a machine that already runs Shepherd, run the following once per user.
-On Linux, native 0.1.0 requires glibc 2.39 or newer. Keep the npm launcher on
+On Linux, native 0.1.1 requires glibc 2.39 or newer. Keep the npm launcher on
 other Linux systems.
 
 ```sh
-npx -y @korso/shepherd@0.12.0 install
+npx -y @korso/shepherd@0.12.1 install
 ```
 
 This checks for Shepherd settings in Codex, Claude Code, Cursor and Pi,
@@ -39,8 +39,8 @@ Pilot builds target `win32-x64`, `darwin-x64`, `darwin-arm64`, `linux-x64` and
    In a trusted checkout with Node 22 and `npm ci`, set `SHEPHERD_RELEASE_PUBLIC_KEY`
    to the public PEM. Keep the executable and its adjacent `.manifest.json` in a
    private directory with their original filenames. Verify before running anything.
-   For example, for a Linux x64 build of version 0.1.0 run
-   `node --import tsx tools/team/artifacts.ts verify ./shepherd-0.1.0-linux-x64 0.1.0`.
+   For example, for a Linux x64 build of version 0.1.1 run
+   `node --import tsx tools/team/artifacts.ts verify ./shepherd-0.1.1-linux-x64 0.1.1`.
    Substitute the approved version and platform, including `.exe` on Windows.
    Stop on any error. On Unix, grant the verified file execute permission with
    `chmod u+x`.
