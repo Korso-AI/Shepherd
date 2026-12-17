@@ -45,6 +45,14 @@ const windowMs = 300_000;
 const waveSize = 4;
 const mib = 1024 ** 2;
 const windows = process.platform === "win32";
+// The published client starts a process ancestry probe at every launch. With
+// no WMIC on windows-2025 each probe is a PowerShell CIM query bounded at 15s,
+// and the next wave launches long before they finish. On the 4-vCPU hosted
+// runner up to 20 overlap, and later launches answered initialize after a p50
+// of 4.7-6.5s, a p90 of 9.8-12.5s and a maximum of 15.5s, past the 15s frame
+// timeout. Allow three times that tail for the handshake only. Every other
+// request keeps 15s, and a hung client still fails.
+const initializeTimeoutMs = windows ? 45_000 : 15_000;
 
 /** Compare a completed sample with its one-based scheduled tick. */
 export function onSchedule(index: number, elapsedMs: number) {
@@ -90,8 +98,14 @@ export function launch(
     Symbol.asyncIterator
   ]();
   const closed = new Promise<void>((done) => child.once("close", () => done()));
-  child.on("error", () => child.stdout.destroy());
-  child.stdin.on("error", () => child.stdout.destroy());
+  // Error codes such as EPIPE carry no client output.
+  let pipeError: string | undefined;
+  const failPipe = (source: string) => (error: NodeJS.ErrnoException) => {
+    pipeError ??= `${source} ${error.code ?? "error"}`;
+    child.stdout.destroy();
+  };
+  child.on("error", failPipe("spawn"));
+  child.stdin.on("error", failPipe("stdin"));
   child.stderr.resume();
   const send = (message: object) =>
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
@@ -99,6 +113,7 @@ export function launch(
     id: number,
     method: string,
     params?: object,
+    timeoutMs?: number,
   ): Promise<unknown> {
     const sent = performance.now();
     send({ id, method, params });
@@ -113,6 +128,7 @@ export function launch(
         next = await readFrame(
           lines,
           `Benchmark MCP client ${label} ${method}`,
+          timeoutMs,
         );
       } catch (error) {
         throw await requestFailure(error, sent);
@@ -133,12 +149,14 @@ export function launch(
       delay(1000, undefined, { signal: timeout.signal }).catch(() => {}),
     ]);
     timeout.abort();
-    const state =
+    const state = [
       child.exitCode !== null
         ? "exit code " + child.exitCode
         : child.signalCode !== null
           ? "signal " + child.signalCode
-          : "still running";
+          : "still running",
+      ...(pipeError ? [pipeError] : []),
+    ].join(", ");
     const reason = error instanceof Error ? error.message : "request failed";
     return new Error(`${reason} after ${waitedMs} ms (${state})`);
   }
@@ -154,11 +172,16 @@ export function launch(
       const info = z
         .object({ serverInfo: z.object({ version: z.string() }) })
         .parse(
-          await request(1, "initialize", {
-            protocolVersion: "2025-03-26",
-            capabilities: {},
-            clientInfo: { name: "shepherd-memory", version: "1.0.0" },
-          }),
+          await request(
+            1,
+            "initialize",
+            {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "shepherd-memory", version: "1.0.0" },
+            },
+            initializeTimeoutMs,
+          ),
         );
       if (
         expectedVersion !== undefined &&

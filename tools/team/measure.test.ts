@@ -10,7 +10,7 @@ import {
 } from "./collectors.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { summarize, onSchedule } from "./measure.js";
+import { summarize, onSchedule, launch } from "./measure.js";
 
 it("shared daemon counted once", () =>
   expect(summarize([[1048576, 1048576], [3145728], [4194304]])).toEqual({
@@ -188,4 +188,32 @@ it("requires a complete sample inside the release timing tolerance", () => {
   expect(onSchedule(300, 301000)).toBe(true);
   expect(onSchedule(15, 16456)).toBe(false);
   expect(onSchedule(15, 13999)).toBe(false);
+});
+
+it("names the request, peer, wait and exit state of a failed client without its output", async () => {
+  const client = (script: string) =>
+    launch(
+      { file: process.execPath, args: ["-e", script] },
+      process.cwd(),
+      process.env,
+      "peer 7 of 8",
+    );
+  const crashed = client(
+    'process.stdout.write("private-frame\\n", () => process.exit(3))',
+  );
+  const failure = await crashed.request(1, "initialize").catch(String);
+  expect(failure).toMatch(
+    /^Error: Benchmark MCP client peer 7 of 8 initialize sent an invalid JSON frame after \d+ ms \(exit code 3\)$/,
+  );
+  await crashed.close();
+  const exited = client("process.exit(4)");
+  await expect(exited.request(1, "initialize")).rejects.toThrow(
+    /initialize closed before its next frame after \d+ ms \(exit code 4\)$/,
+  );
+  await exited.close();
+  const silent = client("process.stdin.resume()");
+  await expect(silent.request(2, "tools/list", undefined, 300)).rejects.toThrow(
+    /^Benchmark MCP client peer 7 of 8 tools\/list timed out waiting for its next frame after \d+ ms \(still running\)$/,
+  );
+  await silent.close();
 });
