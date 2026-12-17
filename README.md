@@ -548,6 +548,8 @@ on the same machine. Each prints its JSON report path. Copy these to `legacy.jso
 and `native.json` in a scratch checkout before running
 `npx tsx tools/team/artifacts.ts gate <executable> <version>`. The legacy run
 warms an isolated npm cache with the published package and runs offline thereafter.
+Each launch of a wave reads its own copy of that cache, as a lone `npx` would: on
+Windows, npm 10 can lose a shared cache's entry when several `npx` start at once.
 `--quick --count=8` is a smoke check only.
 
 - Both runs use the same loopback fixture and 1, 8, 32 and 64 clients. At 64 the
