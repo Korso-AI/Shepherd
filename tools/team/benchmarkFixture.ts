@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomInt, randomUUID } from "node:crypto";
-import { chmod, copyFile, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -122,12 +122,16 @@ export function npxCommand(command: string[]): Command {
     : { file: "npx", args };
 }
 
-/** Isolate the test repository and launcher cache from the user's settings. */
+/**
+ * Isolate the test repository and launcher cache from the user's settings.
+ * A legacy run gets one npm cache per slot of its largest simultaneous launch.
+ */
 export async function prepare(
   kind: "legacy" | "native",
   root: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
+  slots: number,
 ) {
   await run("git", ["init", "-qb", "main"], { cwd, env });
   await writeFile(
@@ -164,7 +168,8 @@ export async function prepare(
     env.SHEPHERD_GENERATION = String(randomInt(1, 65_536));
     return { command: { file: nativePath, args: ["mcp"] }, nativePath };
   }
-  env.npm_config_cache = join(root, "npm-cache");
+  const warmed = join(root, "npm-cache");
+  env.npm_config_cache = warmed;
   env.npm_config_userconfig = join(root, "user-npmrc");
   env.npm_config_globalconfig = join(root, "global-npmrc");
   env.npm_config_registry = "https://registry.npmjs.org";
@@ -176,5 +181,22 @@ export async function prepare(
     windowsHide: true,
   });
   env.npm_config_offline = "true";
-  return { command: npxCommand(["shepherd-mcp"]), nativePath: undefined };
+  // Every npx lookup rewrites the package's cache index entry. On Windows a
+  // rewrite while another npx reads it falls back to a non-atomic copy, so a
+  // simultaneous launch can read nothing (ENOTCACHED offline) and write the
+  // entry back empty for every later launch. Each simultaneous launch reads
+  // its own copy of the warmed cache and resolves the package as a lone npx.
+  const caches = await Promise.all(
+    Array.from({ length: slots }, async (_, slot) => {
+      const cache = join(root, "npm-cache-" + slot);
+      await cp(warmed, cache, { recursive: true, preserveTimestamps: true });
+      return cache;
+    }),
+  );
+  env.npm_config_cache = caches[0];
+  return {
+    command: npxCommand(["shepherd-mcp"]),
+    nativePath: undefined,
+    caches,
+  };
 }
