@@ -128,6 +128,11 @@ export function useLandscapePolling(
   // so a superseded poll's captured value is always behind `gen.current`.
   const gen = useRef(0);
 
+  // Interval polls and manual refreshes can overlap within one generation.
+  // Publish in request order: a late older result must not supersede an
+  // outcome already accepted from a newer request.
+  const pollOrder = useRef({ started: 0, applied: 0 });
+
   /**
    * Runs exactly one poll, mapping the outcome onto status/snapshot. Reads
    * `workspaceId` via closure (it's a `useCallback` dep): a non-empty id hits the
@@ -137,17 +142,24 @@ export function useLandscapePolling(
    */
   const poll = useCallback(
     async (myGen: number) => {
+      const order = ++pollOrder.current.started;
+      const accept = () => {
+        if (myGen !== gen.current || order < pollOrder.current.applied)
+          return false;
+        pollOrder.current.applied = order;
+        return true;
+      };
       try {
         const next = workspaceId
           ? await clientRef.current.landscape(workspaceId)
           : await clientRef.current.getLandscape();
-        if (myGen !== gen.current) return;
+        if (!accept()) return;
         setSnapshot(next);
         setSnapshotWorkspaceId(workspaceId);
         setLastUpdatedMs(Date.now());
         setStatus("live");
       } catch (err) {
-        if (myGen !== gen.current) return;
+        if (!accept()) return;
         // A 401 is terminal-ish: the client's onUnauthorized already ran. Keep
         // the last good board up and flag it; everything else is a transient
         // blip and also keeps the last good board ("reconnecting…" in app.js).
