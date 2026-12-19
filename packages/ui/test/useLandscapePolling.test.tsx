@@ -224,6 +224,44 @@ describe("useLandscapePolling", () => {
     expect(client.getLandscape).toHaveBeenCalledTimes(2);
   });
 
+  for (const rejects of [false, true]) {
+    it(`ignores an older poll that ${rejects ? "fails" : "succeeds"} after a refresh`, async () => {
+      const client = makeStub();
+      const old = makeSnapshot("2026-06-28T12:00:00.000Z");
+      const fresh = makeSnapshot("2026-06-28T12:00:01.000Z");
+      let settleOld!: () => void;
+      client.getLandscape
+        .mockImplementationOnce(
+          () =>
+            new Promise<WorkspaceLandscapeResponseT>((resolve, reject) => {
+              settleOld = () => {
+                if (rejects) reject(new Error("older network failure"));
+                else resolve(old);
+              };
+            }),
+        )
+        .mockResolvedValueOnce(fresh);
+      const { result } = renderHook(() => useLandscapePolling(), {
+        wrapper: wrapper(client),
+      });
+      await act(async () => {
+        await result.current.refresh();
+      });
+      expect(client.getLandscape).toHaveBeenCalledTimes(2);
+      expect(result.current.snapshot).toBe(fresh);
+
+      vi.setSystemTime(new Date("2026-06-28T12:00:02.000Z"));
+      const refreshedAt = result.current.lastUpdatedMs;
+      await act(async () => {
+        settleOld();
+      });
+
+      expect(result.current.snapshot).toBe(fresh);
+      expect(result.current.lastUpdatedMs).toBe(refreshedAt);
+      expect(result.current.status).toBe("live");
+    });
+  }
+
   it("advances lastUpdatedMs on a successful refresh after recovering", async () => {
     const client = makeStub();
     client.getLandscape.mockResolvedValue(
